@@ -1319,6 +1319,19 @@ def evaluate_early_4m30(
             veto_reasons_vi.append(f"Độ tin cậy {conf_4m30*100:.1f}% < 70% (vùng nhiễu).")
         if abs(z_dist) < 0.25:
             veto_reasons_vi.append(f"Chop sát Strike (|z|={abs(z_dist):.2f}σ < 0.25σ).")
+        if strike_dist_usd < 0.15:
+            veto_reasons_vi.append(f"Khoảng cách tới Strike quá sát (${strike_dist_usd:.2f} < $0.15).")
+        is_low_vol_chop = (sigma_1m * 10_000.0 < 4.5) or (
+            feat is not None and getattr(feat, "market_regime", "normal") == "low_vol_chop"
+        )
+        if is_low_vol_chop and abs(z_dist) < 0.75:
+            veto_reasons_vi.append(
+                f"Thị trường biên hẹp low_vol_chop (σ={sigma_1m*10000:.1f}bps, |z|={abs(z_dist):.2f}σ < 0.75σ)."
+            )
+        if probs is not None and probs.ai_dir in ("UP", "DOWN") and probs.ai_dir != direction_4m30:
+            veto_reasons_vi.append(
+                f"Xung đột hướng giữa Early-4m30 ({direction_4m30}) và ProbabilityModel ({probs.ai_dir})."
+            )
         if opp_wick_ratio >= 0.35:
             veto_reasons_vi.append(f"Râu xả ngược phút 1 lớn ({opp_wick_ratio*100:.0f}% >= 35%).")
         if ntvi_align <= -0.25:

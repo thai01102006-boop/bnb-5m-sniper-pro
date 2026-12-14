@@ -279,7 +279,13 @@ class SignalPipeline:
             }
             self.ai_window_state[wkey] = st
         st["n_ticks"] += 1
-        p_now = float(probs.p_cal_up)
+        is_chop_regime = getattr(fv, "market_regime", "normal") == "low_vol_chop"
+        p_lo, p_hi = (0.08, 0.92) if is_chop_regime else (0.005, 0.995)
+
+        def _clamp_p(val: float) -> float:
+            return max(p_lo, min(p_hi, float(val)))
+
+        p_now = _clamp_p(probs.p_cal_up)
         dp = p_now - float(st["p_open"])
 
         ta_adj_up = 0.0
@@ -325,7 +331,7 @@ class SignalPipeline:
             and bool(early_4m30.in_window)
         ):
             early_verdict = str(early_4m30.lock_verdict)
-            p_now = max(0.005, min(0.995, 0.6 * float(early_4m30.p_up_4m30) + 0.4 * p_now))
+            p_now = _clamp_p(0.6 * float(early_4m30.p_up_4m30) + 0.4 * p_now)
             e_dir = early_4m30.lock_direction if early_4m30.lock_direction in ("UP", "DOWN") else early_4m30.direction_4m30
             diag = getattr(early_4m30, "diagnostics", None)
             diag_flags = list(getattr(diag, "failure_flags", ()) or ())
@@ -356,7 +362,7 @@ class SignalPipeline:
                 check_poly_basis
                 and (("STRIKE_BASIS_GAP_HIGH" in diag_flags) or (gap_usd > 0.50) or spot_opposes_ptb)
             )
-            p_eff_e = max(0.005, min(0.995, p_now + 0.5 * ta_adj_up))
+            p_eff_e = _clamp_p(p_now + 0.5 * ta_adj_up)
             exec_guards = evaluate_early_4m30_execution_guards(
                 epoch=epoch, direction=e_dir, p_up_eff=p_eff_e, fv=fv, poly=poly, binance=binance
             )
@@ -373,6 +379,12 @@ class SignalPipeline:
             )
             ta_delay_e = trading_agents is not None and ta_intervention == "DELAY_VETO"
             e_conf = p_eff_e if e_dir == "UP" else (1.0 - p_eff_e)
+            poly_ask_e: Optional[float] = None
+            if poly is not None and getattr(poly, "status", None) == "ACTIVE":
+                raw_ask = poly.up_best_ask if e_dir == "UP" else poly.down_best_ask
+                if raw_ask is not None and 0.0 < float(raw_ask) < 1.0:
+                    poly_ask_e = float(raw_ask)
+            overpriced_240 = bool((e_conf > 0.82) or (poly_ask_e is not None and poly_ask_e > 0.76))
 
             if tau_sec > deadline_sec:
                 if early_basis_veto:
@@ -389,12 +401,27 @@ class SignalPipeline:
                     and not ta_oppose_e
                     and not ta_delay_e
                 ):
+                    if overpriced_240:
+                        st["sustain_dir"], st["sustain_start_tau"], st["sustain_ticks"] = None, None, 0
+                        msg_exp = f"Quá đắt / ăn mỏng ({e_conf * 100:.0f}%, cần 1 ăn ≥ 0.32) — chờ hồi giá hoặc bỏ kèo"
+                        return {
+                            "should_lock": False,
+                            "dir": e_dir,
+                            "p_up": round(p_eff_e, 4),
+                            "mode": "AI_OVERPRICED_WAIT",
+                            "conf": round(e_conf, 4),
+                            "rem_sec": round(max(0.0, tau_sec - tau_lo), 1),
+                            "hold_reason_vi": msg_exp,
+                            "early_verdict": early_verdict,
+                            "intervention_action": "OVERPRICED_WAIT",
+                            "intervention_reason_vi": msg_exp,
+                        }
                     if st.get("sustain_dir") != e_dir or st.get("sustain_start_tau") is None:
                         st["sustain_dir"], st["sustain_start_tau"], st["sustain_ticks"] = e_dir, float(tau_sec), 1
                     else:
                         st["sustain_ticks"] = int(st.get("sustain_ticks", 0)) + 1
                     sustain_elapsed = float(st["sustain_start_tau"]) - float(tau_sec)
-                    if (tau_sec > 228.0 or st["n_ticks"] > 1) and sustain_elapsed < 10.0:
+                    if (tau_sec > 234.0 or st["n_ticks"] > 1) and sustain_elapsed < 4.0:
                         return {
                             "should_lock": False,
                             "dir": e_dir,
@@ -402,10 +429,10 @@ class SignalPipeline:
                             "mode": "HOLDING",
                             "conf": round(e_conf, 4),
                             "rem_sec": round(max(0.0, tau_sec - tau_lo), 1),
-                            "hold_reason_vi": f"Đang giữ hướng {e_dir} ({sustain_elapsed:.0f}s/10s — chống bẫy giựt râu phút 1)",
+                            "hold_reason_vi": f"Đang giữ hướng {e_dir} ({sustain_elapsed:.0f}s/4s — chốt sớm giữ tỷ lệ ăn)",
                             "early_verdict": early_verdict,
                             "intervention_action": "NEUTRAL",
-                            "intervention_reason_vi": f"@4p–3p30s chờ bền hướng 10s ({sustain_elapsed:.0f}s): {early_4m30.lock_reason_vi}",
+                            "intervention_reason_vi": f"@4p–3p30s chờ bền hướng 4s ({sustain_elapsed:.0f}s): {early_4m30.lock_reason_vi}",
                         }
                     ta_conf_e = bool(
                         trading_agents is not None
@@ -418,12 +445,14 @@ class SignalPipeline:
                         "p_up": round(p_eff_e, 4),
                         "mode": "AI_4M30_CONFIRMED",
                         "conf": round(e_conf, 4),
-                        "low_conviction": e_conf < 0.70,
-                        "high_conviction": bool(ta_conf_e and e_conf >= 0.70),
-                        "thin_margin_warning": bool(e_conf >= 0.85),
+                        "low_conviction": False,
+                        "high_conviction": bool(ta_conf_e and e_conf >= 0.74),
+                        "thin_margin_warning": False,
+                        "min_payout_ratio": 0.32,
+                        "p_max_entry": 0.76,
                         "early_verdict": early_verdict,
                         "intervention_action": "CONFIRM",
-                        "intervention_reason_vi": f"@4p–3p30s Anti-Whipsaw CONFIRM: {early_4m30.lock_reason_vi}",
+                        "intervention_reason_vi": f"@4p–3p30s Anti-Whipsaw CONFIRM (cần 1 ăn ≥ 0.32): {early_4m30.lock_reason_vi}",
                     }
                 else:
                     st["sustain_dir"], st["sustain_start_tau"], st["sustain_ticks"] = None, None, 0
@@ -447,8 +476,29 @@ class SignalPipeline:
                     "intervention_reason_vi": reason_e,
                 }
 
+            skip_mode = "OVERPRICED_SKIP" if overpriced_240 else "ABSTAIN_SKIP"
+            skip_reason = (
+                f"⛔ Bỏ @4p–3p30: quá đắt / ăn mỏng ({e_conf * 100:.0f}%, dưới chuẩn 1 ăn ≥ 0.32)."
+                if overpriced_240
+                else f"⏸ Bỏ @4p–3p30: không đạt chuẩn Anti-Whipsaw ({early_verdict or 'CHOP'}) — chờ @3:00."
+            )
+            return {
+                "should_lock": False,
+                "terminal_skip": True,
+                "dir": None,
+                "p_up": round(p_eff_e, 4),
+                "mode": skip_mode,
+                "conf": round(e_conf, 4),
+                "low_conviction": True,
+                "high_conviction": False,
+                "thin_margin_warning": bool(overpriced_240),
+                "early_verdict": early_verdict,
+                "intervention_action": skip_mode,
+                "intervention_reason_vi": skip_reason,
+            }
+
         if tau_sec > deadline_sec:
-            p_eff = max(0.005, min(0.995, p_now + 0.20 * dp + 0.5 * ta_adj_up + 0.5 * pat_adj_up))
+            p_eff = _clamp_p(p_now + 0.20 * dp + 0.5 * ta_adj_up + 0.5 * pat_adj_up)
             cand_dir: Literal["UP", "DOWN"] = "UP" if p_eff >= 0.5 else "DOWN"
             cand_conf = p_eff if cand_dir == "UP" else (1.0 - p_eff)
 
@@ -474,7 +524,45 @@ class SignalPipeline:
             pat_veto = bool(pat_veto_vi) and pat_opposes_cand and (not ct_confirmed) and cand_conf < conf_thresh + 0.06
             vetoed = ((drift_opposes or mom_collapsing) and (cand_conf < conf_thresh + 0.10)) or ta_veto or ta_strong_oppose or pat_veto
 
-            if (cand_conf >= conf_thresh or (ct_confirmed and cand_conf >= conf_thresh - 0.03)) and not vetoed:
+            strike_dist_180 = (
+                abs(float(fv.spot_price) - float(fv.active_strike))
+                if (fv.spot_price > 0 and fv.active_strike > 0)
+                else 0.0
+            )
+            chop_180_veto = bool(
+                key == "180"
+                and not ct_confirmed
+                and (
+                    (strike_dist_180 < 0.18)
+                    or (abs(float(fv.z_dist)) < 0.55)
+                    or (is_chop_regime and abs(float(fv.z_dist)) < 0.85)
+                )
+            )
+            poly_ask_180: Optional[float] = None
+            if key == "180" and poly is not None and getattr(poly, "status", None) == "ACTIVE":
+                raw_ask_180 = poly.up_best_ask if cand_dir == "UP" else poly.down_best_ask
+                if raw_ask_180 is not None and 0.0 < float(raw_ask_180) < 1.0:
+                    poly_ask_180 = float(raw_ask_180)
+            overpriced_180 = bool(
+                key == "180"
+                and not ct_confirmed
+                and ((cand_conf > 0.82) or (poly_ask_180 is not None and poly_ask_180 > 0.74))
+            )
+
+            if (cand_conf >= conf_thresh or (ct_confirmed and cand_conf >= conf_thresh - 0.03)) and not vetoed and not chop_180_veto:
+                if overpriced_180:
+                    msg_180 = f"Quá đắt ở @3:00 ({cand_conf * 100:.0f}%, cần 1 ăn ≥ 0.35) — chờ hồi giá hoặc bỏ"
+                    return {
+                        "should_lock": False,
+                        "dir": cand_dir,
+                        "p_up": round(p_eff, 4),
+                        "mode": "AI_OVERPRICED_WAIT",
+                        "conf": round(cand_conf, 4),
+                        "rem_sec": round(max(0.0, tau_sec - tau_lo), 1),
+                        "hold_reason_vi": msg_180,
+                        "intervention_action": "OVERPRICED_WAIT",
+                        "intervention_reason_vi": msg_180,
+                    }
                 lock_mode = "AI_COUNTER_TREND" if ct_confirmed else "AI_CONFIRMED"
                 reason_vi = (
                     f"Ngược xu thế xác nhận bởi {'INTRA_B3_VWAP_WICK_tau180 + ' if intra_pat_dir == cand_dir else ''}{ta_reason or 'dòng tiền đa nguồn'}"
@@ -488,20 +576,25 @@ class SignalPipeline:
                     "mode": lock_mode,
                     "conf": round(cand_conf, 4),
                     "low_conviction": False,
-                    "thin_margin_warning": bool(key == "240" and cand_conf >= 0.85),
+                    "thin_margin_warning": False,
+                    "min_payout_ratio": 0.35 if key == "180" else None,
+                    "p_max_entry": 0.74 if key == "180" else None,
                     "intervention_action": "COUNTER_TREND" if ct_confirmed else "CONFIRM",
                     "intervention_reason_vi": reason_vi,
                 }
 
             reason = (
-                f"Veto ({ta_reason})" if (ta_veto or ta_strong_oppose)
-                else (pat_veto_vi if pat_veto else ("ngược xung lực AI/dòng tiền" if (drift_opposes or mom_collapsing) else f"XS {cand_conf * 100:.1f}% < {conf_thresh * 100:.0f}% (sát Strike)"))
+                f"Chop sát Strike @3:00 (dist=${strike_dist_180:.2f}, |z|={abs(fv.z_dist):.2f}σ)" if chop_180_veto
+                else (
+                    f"Veto ({ta_reason})" if (ta_veto or ta_strong_oppose)
+                    else (pat_veto_vi if pat_veto else ("ngược xung lực AI/dòng tiền" if (drift_opposes or mom_collapsing) else f"XS {cand_conf * 100:.1f}% < {conf_thresh * 100:.0f}% (sát Strike)"))
+                )
             )
             return {
                 "should_lock": False,
                 "dir": cand_dir,
                 "p_up": round(p_eff, 4),
-                "mode": "AI_VETO_CHOP" if (ta_veto or pat_veto) else "HOLDING",
+                "mode": "AI_VETO_CHOP" if (ta_veto or pat_veto or chop_180_veto) else "HOLDING",
                 "conf": round(cand_conf, 4),
                 "rem_sec": round(max(0.0, tau_sec - tau_lo), 1),
                 "hold_reason_vi": reason,
@@ -509,12 +602,39 @@ class SignalPipeline:
                 "intervention_reason_vi": reason,
             }
 
-        p_final = max(0.005, min(0.995, p_now + 0.30 * dp + 0.10 * float(probs.mu_drift_z) + 0.4 * ta_adj_up))
+        p_final = _clamp_p(p_now + 0.30 * dp + 0.10 * float(probs.mu_drift_z) + 0.4 * ta_adj_up)
         final_dir: Literal["UP", "DOWN"] = "UP" if p_final >= 0.5 else "DOWN"
         final_conf = p_final if final_dir == "UP" else (1.0 - p_final)
-        ct_deadline = (key == "180" and intra_pat_dir == final_dir) or (
-            ta_intervention == "COUNTER_TREND" and final_dir != probs.chart_dir
-        )
+
+        if key == "180":
+            poly_ask_180_f: Optional[float] = None
+            if poly is not None and getattr(poly, "status", None) == "ACTIVE":
+                raw_ask_f = poly.up_best_ask if final_dir == "UP" else poly.down_best_ask
+                if raw_ask_f is not None and 0.0 < float(raw_ask_f) < 1.0:
+                    poly_ask_180_f = float(raw_ask_f)
+            overpriced_180_f = bool((final_conf > 0.82) or (poly_ask_180_f is not None and poly_ask_180_f > 0.74))
+            skip_mode_180 = "OVERPRICED_SKIP" if overpriced_180_f else "ABSTAIN_SKIP"
+            skip_reason_180 = (
+                f"⛔ Bỏ @3:00: quá đắt / ăn mỏng ({final_conf * 100:.0f}%, dưới chuẩn 1 ăn ≥ 0.35)."
+                if overpriced_180_f
+                else "⏸ Bỏ qua phiên này: @3:00 vẫn chop/nhiễu — bảo toàn vốn."
+            )
+            return {
+                "should_lock": False,
+                "terminal_skip": True,
+                "dir": None,
+                "p_up": round(p_final, 4),
+                "mode": skip_mode_180,
+                "conf": round(final_conf, 4),
+                "low_conviction": True,
+                "high_conviction": False,
+                "thin_margin_warning": bool(overpriced_180_f),
+                "early_verdict": early_verdict,
+                "intervention_action": skip_mode_180,
+                "intervention_reason_vi": skip_reason_180,
+            }
+
+        ct_deadline = ta_intervention == "COUNTER_TREND" and final_dir != probs.chart_dir
         return {
             "should_lock": True,
             "dir": final_dir,
@@ -522,15 +642,13 @@ class SignalPipeline:
             "mode": "AI_COUNTER_TREND" if ct_deadline else "AI_DEADLINE",
             "conf": round(final_conf, 4),
             "low_conviction": (
-                final_conf < (0.70 if key == "240" else 0.60)
+                final_conf < 0.60
                 or early_basis_veto
                 or fut_taker_trap_veto
                 or poly_clob_veto
-                or (early_verdict is not None and early_verdict != "CONFIRM")
-                or (key == "240" and ta_intervention == "DELAY_VETO")
             ),
             "high_conviction": False,
-            "thin_margin_warning": bool(key == "240" and final_conf >= 0.85),
+            "thin_margin_warning": False,
             "early_verdict": early_verdict,
             "intervention_action": "COUNTER_TREND" if ct_deadline else ta_intervention,
             "intervention_reason_vi": f"Chốt cuối cửa sổ ({ta_reason})" if ta_reason else "Chốt cuối cửa sổ theo quỹ đạo & dòng tiền",

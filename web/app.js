@@ -161,28 +161,37 @@
   }
 
   function primaryResultOf(r) {
-  if (!r) return { correct: null, sourceLabel: "", dir: null };
+  if (!r) return { correct: null, sourceLabel: "", dir: null, skipped: false };
+  if (r.primary_quality_tag === "ABSTAIN_SKIP" || r.primary_quality_tag === "OVERPRICED_SKIP") {
+    return {
+      correct: null,
+      sourceLabel: r.primary_quality_tag === "OVERPRICED_SKIP" ? "ĐẮT" : "BỎ",
+      dir: null,
+      skipped: true,
+    };
+  }
   const srcMap = { SIGNAL: "Kèo", "240": "@4p30", "180": "@3:00", "60": "@1:00" };
   if (r.primary_source) {
     return {
       correct: r.primary_correct !== undefined ? r.primary_correct : null,
       sourceLabel: srcMap[r.primary_source] || r.primary_source,
       dir: r.primary_dir || null,
+      skipped: false,
     };
   }
   if (r.had_signal && r.signal_dir) {
-    return { correct: r.signal_correct ?? null, sourceLabel: "Kèo", dir: r.signal_dir };
+    return { correct: r.signal_correct ?? null, sourceLabel: "Kèo", dir: r.signal_dir, skipped: false };
   }
-  if (r.pred_dir_240) {
-    return { correct: r.correct_240 ?? null, sourceLabel: "@4p30", dir: r.pred_dir_240 };
+  if (r.pred_dir_240 && r.lock_mode_240 !== "ABSTAIN_SKIP" && r.lock_mode_240 !== "OVERPRICED_SKIP") {
+    return { correct: r.correct_240 ?? null, sourceLabel: "@4p30", dir: r.pred_dir_240, skipped: false };
   }
-  if (r.pred_dir_180) {
-    return { correct: r.correct_180 ?? null, sourceLabel: "@3:00", dir: r.pred_dir_180 };
+  if (r.pred_dir_180 && r.lock_mode_180 !== "ABSTAIN_SKIP" && r.lock_mode_180 !== "OVERPRICED_SKIP") {
+    return { correct: r.correct_180 ?? null, sourceLabel: "@3:00", dir: r.pred_dir_180, skipped: false };
   }
   if (r.pred_dir_60) {
-    return { correct: r.correct_60 ?? null, sourceLabel: "@1:00", dir: r.pred_dir_60 };
+    return { correct: r.correct_60 ?? null, sourceLabel: "@1:00", dir: r.pred_dir_60, skipped: false };
   }
-  return { correct: null, sourceLabel: "", dir: null };
+  return { correct: null, sourceLabel: "", dir: null, skipped: false };
   }
 
   function isSameLocalDay(epochSec, refDate) {
@@ -2035,6 +2044,13 @@
       el.textContent = `${label}: Chờ`;
       return;
     }
+    if (meta && (meta.mode === "ABSTAIN_SKIP" || meta.mode === "OVERPRICED_SKIP")) {
+      el.className = "fx-chip fx-chip-warn";
+      el.textContent = meta.mode === "OVERPRICED_SKIP"
+        ? `${label}: ⛔ Bỏ (Quá đắt)`
+        : `${label}: ⏸ Bỏ qua (Nhiễu)`;
+      return;
+    }
     if (dir === "UP" || dir === "DOWN") {
       const dirTxt = dir === "UP" ? "TĂNG" : "GIẢM";
       const pDir = pUp !== null && pUp !== undefined
@@ -2062,23 +2078,28 @@
   const activeEpoch = live.epoch || state.payload?.epoch;
   const curRound = activeEpoch ? (data.rounds || []).find((r) => Number(r.epoch) === Number(activeEpoch)) : null;
 
+  const m240 = live.lock_mode_240 ?? live.lock_meta_240?.mode ?? curRound?.lock_mode_240 ?? null;
+  const m180 = live.lock_mode_180 ?? live.lock_meta_180?.mode ?? curRound?.lock_mode_180 ?? null;
+  const meta240Eff = live.lock_meta_240 || (m240 ? { mode: m240, skipped: m240 === "ABSTAIN_SKIP" || m240 === "OVERPRICED_SKIP" } : null);
+  const meta180Eff = live.lock_meta_180 || (m180 ? { mode: m180, skipped: m180 === "ABSTAIN_SKIP" || m180 === "OVERPRICED_SKIP" } : null);
+
   renderCaptureChip(
     $("cap-240"),
     "@4p–3p30",
     "240",
-    Boolean(live.captured_240 || curRound?.pred_dir_240),
+    Boolean(live.captured_240 || curRound?.pred_dir_240 || meta240Eff?.skipped),
     live.pred_dir_240 ?? curRound?.pred_dir_240 ?? null,
     live.p_up_240 ?? curRound?.p_up_240 ?? null,
-    live.lock_meta_240 || null
+    meta240Eff
   );
   renderCaptureChip(
     $("cap-180"),
     "@3:00",
     "180",
-    Boolean(live.captured_180 || curRound?.pred_dir_180),
+    Boolean(live.captured_180 || curRound?.pred_dir_180 || meta180Eff?.skipped),
     live.pred_dir_180 ?? curRound?.pred_dir_180 ?? null,
     live.p_up_180 ?? curRound?.p_up_180 ?? null,
-    live.lock_meta_180 || null
+    meta180Eff
   );
   renderCaptureChip(
     $("cap-60"),
@@ -2128,6 +2149,10 @@
       aiBarEl.classList.add("ai-state-holding");
       aiBadgeEl.classList.add("hold");
       aiBadgeEl.textContent = "⏳ AI ĐANG LỌC NHIỄU";
+    } else if (lockStatus === "SKIPPED") {
+      aiBarEl.classList.add("ai-state-holding");
+      aiBadgeEl.classList.add("hold");
+      aiBadgeEl.textContent = "⏸ BỎ QUA PHIÊN";
     } else if (live.counter_chart) {
       aiBarEl.classList.add("ai-state-counter");
       aiBadgeEl.classList.add("counter");
@@ -2208,6 +2233,8 @@
     } else if (prim.correct === 0) {
       badge.classList.add("loss");
       badge.textContent = prim.sourceLabel ? `❌ SAI (${prim.sourceLabel})` : "❌ SAI";
+    } else if (prim.skipped) {
+      badge.textContent = last.primary_quality_tag === "OVERPRICED_SKIP" ? "⛔ BỎ (QUÁ ĐẮT)" : "⏸ BỎ (NHIỄU)";
     } else {
       badge.textContent = "— KHÔNG CHỐT";
     }
@@ -2226,11 +2253,18 @@
     } else {
       stripEl.innerHTML = settledRounds.map((r) => {
         const prim = primaryResultOf(r);
+        if (prim.skipped || r.primary_quality_tag === "DEADLINE_SKIP") {
+          const isExp = r.primary_quality_tag === "OVERPRICED_SKIP";
+          const icon = isExp ? "⛔" : "⏸";
+          const skipLbl = isExp ? "BỎ (Quá đắt)" : (r.primary_quality_tag === "DEADLINE_SKIP" ? "Ép Deadline (cũ)" : "BỎ (Nhiễu)");
+          const tip = `${fmtTimeRange(r.epoch)} | ${skipLbl} | @4p30: ${r.pred_dir_240 || "BỎ"} • @3p: ${r.pred_dir_180 || "BỎ"} -> KQ: ${r.outcome}`;
+          return `<span class="round-dot skip" title="${escapeHtml(tip)}">${escapeHtml(fmtTimeRange(r.epoch).slice(0, 5))} ${icon}</span>`;
+        }
         const mark = prim.correct === 1 ? "✅" : (prim.correct === 0 ? "❌" : "—");
         const cls = prim.correct === 1 ? "win" : (prim.correct === 0 ? "loss" : "");
         const star = r.had_signal ? "★" : "";
         const qTag = r.primary_quality_tag === "CHOP_SKIP"
-          ? " (~<58%)"
+          ? " (~<70%)"
           : (r.primary_quality_tag === "LATE_RESTART_60" ? " (@1p)" : "");
         const tip = `${fmtTimeRange(r.epoch)} | Chốt ${prim.sourceLabel || "--"}: ${prim.dir || "--"}${qTag ? ` [${r.primary_quality_tag}]` : ""} | @4p30: ${r.pred_dir_240 || "-"} • @3p: ${r.pred_dir_180 || "-"} • @1p: ${r.pred_dir_60 || "-"} -> KQ: ${r.outcome}`;
         return `<span class="round-dot ${cls}" title="${escapeHtml(tip)}">${escapeHtml(fmtTimeRange(r.epoch).slice(0, 5))} ${mark}${escapeHtml(qTag)}${star}</span>`;
@@ -2276,13 +2310,17 @@
           const prim = primaryResultOf(r);
           const kqBadge = r.outcome === "UP" ? '<span class="pnl-pos">🟢 TĂNG</span>' : '<span class="pnl-neg">🔴 GIẢM</span>';
           const qSuffix = r.primary_quality_tag === "CHOP_SKIP"
-            ? " • CHOP <58%"
-            : (r.primary_quality_tag === "LATE_RESTART_60" ? " • BẬT LẠI @1p" : "");
-          const primTxt = prim.correct === 1
-            ? `<span class="fx-chip fx-chip-ok">✅ ĐÚNG (${escapeHtml(prim.sourceLabel)}${escapeHtml(qSuffix)})</span>`
-            : (prim.correct === 0
-              ? `<span class="fx-chip fx-chip-bad">❌ SAI (${escapeHtml(prim.sourceLabel)}${escapeHtml(qSuffix)})</span>`
-              : '<span class="muted-xs">—</span>');
+            ? " • CHOP <70%"
+            : (r.primary_quality_tag === "LATE_RESTART_60"
+              ? " • BẬT LẠI @1p"
+              : (r.primary_quality_tag === "DEADLINE_SKIP" ? " • ÉP DEADLINE (cũ)" : ""));
+          const primTxt = prim.skipped
+            ? `<span class="fx-chip fx-chip-warn">${r.primary_quality_tag === "OVERPRICED_SKIP" ? "⛔ BỎ (Quá đắt)" : "⏸ BỎ (Nhiễu)"}</span>`
+            : (prim.correct === 1
+              ? `<span class="fx-chip fx-chip-ok">✅ ĐÚNG (${escapeHtml(prim.sourceLabel)}${escapeHtml(qSuffix)})</span>`
+              : (prim.correct === 0
+                ? `<span class="fx-chip fx-chip-bad">❌ SAI (${escapeHtml(prim.sourceLabel)}${escapeHtml(qSuffix)})</span>`
+                : '<span class="muted-xs">—</span>'));
           const flipCls = r.late_flip ? "row-flip" : "";
           const stPx = r.strike_240 ?? r.strike_180 ?? r.strike_60;
           const pxTip = `Strike ${fmtUsd(stPx)} -> Final ${fmtUsd(r.final_price)}`;
@@ -2306,7 +2344,7 @@
   const aPrim12 = fmtAccCell(data.accuracy_primary?.last_12);
   const aQual = data.accuracy_qualified?.all;
   const qualPart = aQual && Number(aQual.n || 0) > 0
-    ? ` • Chốt chuẩn ≥58%: ${aQual.correct}/${aQual.n} (${(Number(aQual.acc || 0) * 100).toFixed(1)}%)`
+    ? ` • Chốt chuẩn (≥70%/≥75%): ${aQual.correct}/${aQual.n} (${(Number(aQual.acc || 0) * 100).toFixed(1)}%)`
     : "";
   $("acc-240-main").textContent = a240.main;
   $("acc-240-ci").textContent = `${a240.ci}${qualPart} • 12 gần: ${aPrim12.main}`;

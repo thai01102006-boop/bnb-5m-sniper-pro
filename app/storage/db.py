@@ -41,6 +41,8 @@ _PREDICTION_COLUMNS = (
     "signal_dir",
     "poly_up_ask_60",
     "poly_down_ask_60",
+    "lock_mode_240",
+    "lock_mode_180",
 )
 
 _PRED_240_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -52,6 +54,8 @@ _PRED_240_COLUMNS: tuple[tuple[str, str], ...] = (
     ("poly_up_ask_240", "REAL"),
     ("poly_down_ask_240", "REAL"),
     ("correct_240", "INTEGER"),
+    ("lock_mode_240", "TEXT"),
+    ("lock_mode_180", "TEXT"),
 )
 
 _SCHEMA_SQL = """
@@ -167,7 +171,9 @@ CREATE TABLE IF NOT EXISTS round_predictions (
     correct_240 INTEGER,
     correct_60 INTEGER,
     correct_180 INTEGER,
-    settled_ts INTEGER
+    settled_ts INTEGER,
+    lock_mode_240 TEXT,
+    lock_mode_180 TEXT
 );
 
 CREATE TABLE IF NOT EXISTS manual_trades (
@@ -286,8 +292,11 @@ def _enrich_prediction_row(row: dict[str, Any]) -> dict[str, Any]:
     else:
         out["signal_correct"] = None
 
-    # Honest primary round grading: ALWAYS anchor to locked actionable signal or earliest
-    # locked checkpoint (@4p-3p30 -> @3:00 -> @1:00 fallback only if neither early checkpoint was captured).
+    # Honest primary round grading: anchor to actionable Stage 1 (@4p-3p30) or Stage 2 (@3:00)
+    # fallback; NEVER grade ABSTAIN_SKIP / OVERPRICED_SKIP rounds as LOSS or fall back to @1:00.
+    m240 = out.get("lock_mode_240")
+    m180 = out.get("lock_mode_180")
+    skip_modes = ("ABSTAIN_SKIP", "OVERPRICED_SKIP")
     primary_source: Optional[str] = None
     primary_dir: Optional[str] = None
     primary_p_up: Optional[float] = None
@@ -297,14 +306,18 @@ def _enrich_prediction_row(row: dict[str, Any]) -> dict[str, Any]:
         primary_p_up = out.get("p_up_240") if out.get("p_up_240") is not None else (
             out.get("p_up_180") if out.get("p_up_180") is not None else out.get("p_up_60")
         )
-    elif out.get("pred_dir_240") in ("UP", "DOWN"):
+    elif out.get("pred_dir_240") in ("UP", "DOWN") and m240 not in skip_modes:
         primary_source = "240"
         primary_dir = str(out["pred_dir_240"])
         primary_p_up = out.get("p_up_240")
-    elif out.get("pred_dir_180") in ("UP", "DOWN"):
+    elif out.get("pred_dir_180") in ("UP", "DOWN") and m180 not in skip_modes:
         primary_source = "180"
         primary_dir = str(out["pred_dir_180"])
         primary_p_up = out.get("p_up_180")
+    elif m240 in skip_modes or m180 in skip_modes:
+        primary_source = None
+        primary_dir = None
+        primary_p_up = None
     elif out.get("pred_dir_60") in ("UP", "DOWN"):
         primary_source = "60"
         primary_dir = str(out["pred_dir_60"])
@@ -318,10 +331,19 @@ def _enrich_prediction_row(row: dict[str, Any]) -> dict[str, Any]:
         primary_conf = round(float(primary_p_up) if primary_dir == "UP" else (1.0 - float(primary_p_up)), 4)
     out["primary_conf"] = primary_conf
 
-    min_q_conf = 0.70 if primary_source == "240" else 0.58
-    if primary_source == "60":
+    if m240 in skip_modes or m180 in skip_modes:
+        if primary_source in ("SIGNAL", "240", "180"):
+            min_q_conf = 0.70 if primary_source == "240" else (0.75 if primary_source == "180" else 0.58)
+            quality_tag = "CHOP_SKIP" if (primary_conf is not None and primary_conf < min_q_conf) else "QUALIFIED"
+        else:
+            quality_tag = "OVERPRICED_SKIP" if (m240 == "OVERPRICED_SKIP" or m180 == "OVERPRICED_SKIP") else "ABSTAIN_SKIP"
+    elif primary_source == "60":
         quality_tag = "LATE_RESTART_60"
-    elif primary_conf is not None and primary_conf < min_q_conf:
+    elif primary_source == "240" and m240 is None and out.get("tau_240") is not None and float(out["tau_240"]) <= 212.5:
+        quality_tag = "DEADLINE_SKIP"
+    elif primary_source == "240" and primary_conf is not None and primary_conf < 0.70:
+        quality_tag = "CHOP_SKIP"
+    elif primary_source == "180" and primary_conf is not None and primary_conf < 0.75:
         quality_tag = "CHOP_SKIP"
     elif primary_dir in ("UP", "DOWN"):
         quality_tag = "QUALIFIED"

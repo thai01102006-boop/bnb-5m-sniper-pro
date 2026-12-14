@@ -525,7 +525,7 @@ class LiveRunner:
         active_hold: Optional[dict[str, Any]] = None
         windows = (
             ("240", "@4p–3p30", 240.0, 210.0, 212.5, 0.70),
-            ("180", "@3:00", 180.0, 165.0, 167.0, 0.68),
+            ("180", "@3:00", 180.0, 165.0, 167.0, 0.75),
             ("60", "@1:00", 60.0, 45.0, 47.0, 0.75),
         )
         for key, win_label, tau_hi, tau_lo, deadline_sec, conf_thresh in windows:
@@ -553,11 +553,14 @@ class LiveRunner:
                 locked_p_up = float(res["p_up"])
                 self.pipeline.ai_lock_meta[(epoch, key)] = {
                     "mode": str(res["mode"]),
+                    "skipped": False,
                     "tau": round(tau_sec, 1),
                     "counter_chart": bool(locked_dir != probs.chart_dir),
                     "low_conviction": bool(res.get("low_conviction", False)),
                     "high_conviction": bool(res.get("high_conviction", False)),
                     "thin_margin_warning": bool(res.get("thin_margin_warning", False)),
+                    "min_payout_ratio": res.get("min_payout_ratio"),
+                    "p_max_entry": res.get("p_max_entry"),
                     "early_verdict": res.get("early_verdict"),
                     "conf": float(res.get("conf", 0.5)),
                     "intervention_action": str(res.get("intervention_action", "NEUTRAL")),
@@ -573,6 +576,7 @@ class LiveRunner:
                             "p_up_240": locked_p_up,
                             "tau_240": round(tau_sec, 2),
                             "ts_240": ts_ms,
+                            "lock_mode_240": str(res["mode"]),
                             "poly_up_ask_240": float(poly.up_best_ask) if poly.up_best_ask is not None else None,
                             "poly_down_ask_240": float(poly.down_best_ask) if poly.down_best_ask is not None else None,
                         }
@@ -585,6 +589,7 @@ class LiveRunner:
                             "p_up_180": locked_p_up,
                             "tau_180": round(tau_sec, 2),
                             "ts_180": ts_ms,
+                            "lock_mode_180": str(res["mode"]),
                         }
                     )
                 else:
@@ -597,6 +602,47 @@ class LiveRunner:
                             "ts_60": ts_ms,
                             "poly_up_ask_60": float(poly.up_best_ask) if poly.up_best_ask is not None else None,
                             "poly_down_ask_60": float(poly.down_best_ask) if poly.down_best_ask is not None else None,
+                        }
+                    )
+                changed = True
+            elif res.get("terminal_skip"):
+                self._forward_captured.add((epoch, key))
+                skip_mode = str(res["mode"])
+                self.pipeline.ai_lock_meta[(epoch, key)] = {
+                    "mode": skip_mode,
+                    "skipped": True,
+                    "tau": round(tau_sec, 1),
+                    "counter_chart": False,
+                    "low_conviction": True,
+                    "high_conviction": False,
+                    "thin_margin_warning": bool(res.get("thin_margin_warning", False)),
+                    "early_verdict": res.get("early_verdict"),
+                    "conf": float(res.get("conf", 0.5)),
+                    "intervention_action": str(res.get("intervention_action", skip_mode)),
+                    "intervention_reason_vi": str(res.get("intervention_reason_vi", "")),
+                    "ta_rating": trading_agents.rating if trading_agents else None,
+                    "ta_trader_action": trading_agents.trader_action if trading_agents else None,
+                }
+                if key == "240":
+                    fields.update(
+                        {
+                            "strike_240": float(active_strike) if active_strike is not None else None,
+                            "pred_dir_240": None,
+                            "p_up_240": float(res["p_up"]),
+                            "tau_240": round(tau_sec, 2),
+                            "ts_240": ts_ms,
+                            "lock_mode_240": skip_mode,
+                        }
+                    )
+                elif key == "180":
+                    fields.update(
+                        {
+                            "strike_180": float(active_strike) if active_strike is not None else None,
+                            "pred_dir_180": None,
+                            "p_up_180": float(res["p_up"]),
+                            "tau_180": round(tau_sec, 2),
+                            "ts_180": ts_ms,
+                            "lock_mode_180": skip_mode,
                         }
                     )
                 changed = True
@@ -1020,6 +1066,9 @@ class LiveRunner:
             lock_meta_240 = self.pipeline.ai_lock_meta.get((epoch, "240"))
             lock_meta_180 = self.pipeline.ai_lock_meta.get((epoch, "180"))
             lock_meta_60 = self.pipeline.ai_lock_meta.get((epoch, "60"))
+            m240 = (lock_meta_240 or {}).get("mode") or (current_pred.get("lock_mode_240") if current_pred else None)
+            m180 = (lock_meta_180 or {}).get("mode") or (current_pred.get("lock_mode_180") if current_pred else None)
+            skip_modes = ("ABSTAIN_SKIP", "OVERPRICED_SKIP")
 
             drv_text = " • ".join(probs.drivers_vi) if probs.drivers_vi else "Đang đo Futures/Index & Taker NTVI"
             mu_sign_opposes = (probs.ai_dir == "UP" and probs.mu_drift_z < -0.02) or (probs.ai_dir == "DOWN" and probs.mu_drift_z > 0.02)
@@ -1039,37 +1088,55 @@ class LiveRunner:
                 ai_intervention_reason_vi = str(hold_info.get("hold_reason_vi") or "")
                 ai_status_headline_vi = f"{ai_active_window}: ⏳ AI đang lọc nhiễu ({hold_info['hold_reason_vi']}) — còn {hold_info['rem_sec']:.0f}s"
                 ai_status_detail_vi = f"AI giữ chưa chốt để tránh bẫy sát Strike; {ta_note}. {mu_vs_z_note}."
-            elif p240_dir in ("UP", "DOWN") or p180_dir in ("UP", "DOWN") or p60_dir in ("UP", "DOWN"):
+            elif p240_dir in ("UP", "DOWN") or p180_dir in ("UP", "DOWN"):
                 ai_lock_status = "LOCKED"
-                if p60_dir in ("UP", "DOWN"):
-                    ai_active_window, lk_dir, lk_pup, lk_meta = "@1:00", p60_dir, current_pred.get("p_up_60"), lock_meta_60
-                elif p180_dir in ("UP", "DOWN"):
-                    ai_active_window, lk_dir, lk_pup, lk_meta = "@3:00", p180_dir, current_pred.get("p_up_180"), lock_meta_180
-                else:
+                if p240_dir in ("UP", "DOWN") and m240 not in skip_modes:
                     ai_active_window, lk_dir, lk_pup, lk_meta = "@4p–3p30", p240_dir, current_pred.get("p_up_240"), lock_meta_240
+                    min_pay_txt = "1 ăn ≥ 0.32 (P_max $0.76)"
+                elif p180_dir in ("UP", "DOWN") and m180 not in skip_modes:
+                    ai_active_window, lk_dir, lk_pup, lk_meta = "@3:00", p180_dir, current_pred.get("p_up_180"), lock_meta_180
+                    min_pay_txt = "1 ăn ≥ 0.35 (P_max $0.74)"
+                else:
+                    ai_active_window, lk_dir, lk_pup, lk_meta = "@1:00", p60_dir, current_pred.get("p_up_60"), lock_meta_60
+                    min_pay_txt = ""
                 lk_prob = (float(lk_pup) if lk_dir == "UP" else (1.0 - float(lk_pup))) if lk_pup is not None else p_ai_dir
                 lk_dir_vi = "TĂNG" if lk_dir == "UP" else "GIẢM"
                 ai_intervention_reason_vi = str((lk_meta or {}).get("intervention_reason_vi") or "")
-                tag_note = (
-                    f"⚠️ Vùng nhiễu {lk_prob * 100:.0f}% < {'70%' if ai_active_window == '@4p–3p30' else '60%'} — Đứng Ngoài / Chờ @3:00"
-                    if lk_meta and lk_meta.get("low_conviction")
-                    else (
-                        f"🔄 AI Ngược Xu Thế ({lk_prob * 100:.1f}%)"
-                        if lk_meta and lk_meta.get("mode") == "AI_COUNTER_TREND"
-                        else (
-                            f"✅ AI Đã Chốt ({lk_prob * 100:.1f}%) • ⚠️ Giá Đắt / Ăn Mỏng — Canh P_max"
-                            if ai_active_window == "@4p–3p30"
-                            and (lk_prob >= 0.85 or (lk_meta and lk_meta.get("thin_margin_warning")))
-                            else f"✅ AI Đã Chốt ({lk_prob * 100:.1f}%)"
-                        )
-                    )
-                )
-                ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} • {tag_note}"
+                if lk_meta and lk_meta.get("mode") == "AI_COUNTER_TREND":
+                    ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • 🔄 AI Ngược Xu Thế"
+                elif min_pay_txt:
+                    ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • 🎯 CHỈ VÀO NẾU {min_pay_txt}"
+                else:
+                    ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} • ✅ AI Đã Chốt ({lk_prob * 100:.1f}%)"
                 ai_status_detail_vi = f"AI hiện tại: {ai_dir_vi} ({p_ai_dir * 100:.1f}%) • {ta_note} • {mu_vs_z_note}."
+            elif m240 in skip_modes:
+                ai_lock_status = "SKIPPED"
+                ai_active_window = "@3:00" if m180 in skip_modes else "@4p–3p30"
+                if m180 in skip_modes:
+                    ai_intervention_reason_vi = str((lock_meta_180 or {}).get("intervention_reason_vi") or "")
+                    ai_status_headline_vi = (
+                        "⛔ BỎ QUA PHIÊN NÀY (Quá đắt / Ăn mỏng — Bảo toàn vốn)"
+                        if (m240 == "OVERPRICED_SKIP" or m180 == "OVERPRICED_SKIP")
+                        else "⏸ BỎ QUA PHIÊN NÀY (Thị trường Chop/Nhiễu — Bảo toàn vốn)"
+                    )
+                else:
+                    ai_intervention_reason_vi = str((lock_meta_240 or {}).get("intervention_reason_vi") or "")
+                    ai_status_headline_vi = (
+                        "⛔ @4p–3p30 QUÁ ĐẮT / ĂN MỎNG — BỎ KÈO (Chờ @3:00 nếu hồi giá)"
+                        if m240 == "OVERPRICED_SKIP"
+                        else "⏸ @4p–3p30 BỎ QUA (Nhiễu/Chop) — Đang chờ xác nhận @3:00"
+                    )
+                ai_status_detail_vi = f"Không ép kèo để giữ WR thật; {ta_note}. {mu_vs_z_note}."
             else:
                 ai_lock_status, ai_active_window = "MONITORING", None
+                tau_now = float(strike_state.tau_sec)
                 if pre_open_signal.active:
                     ai_status_headline_vi = pre_open_signal.headline_vi
+                elif 240.5 <= tau_now <= 250.0 and p_ai_dir >= 0.66:
+                    sec_pre = max(1, int(math.ceil(tau_now - 240.0)))
+                    ai_status_headline_vi = (
+                        f"⏳ CÒN {sec_pre}s TỚI @4:00 — CHUẨN BỊ {ai_dir_vi} ({p_ai_dir * 100:.0f}%) • Kê sẵn Binance (chỉ vào nếu 1 ăn ≥ 0.32)"
+                    )
                 elif post_round_signal.auto_signal_eligible and post_round_signal.action != "WAIT":
                     ai_intervention_reason_vi = post_round_signal.explanation_vi
                     ai_status_headline_vi = f"@5:00 {post_round_signal.action_label_vi} [{post_round_signal.rule_id}] • {ta_note}"
@@ -1130,6 +1197,8 @@ class LiveRunner:
                 "lock_meta_240": lock_meta_240,
                 "lock_meta_180": lock_meta_180,
                 "lock_meta_60": lock_meta_60,
+                "lock_mode_240": m240,
+                "lock_mode_180": m180,
                 "early_lock_verdict": early_4m30.lock_verdict if early_4m30 is not None else None,
                 "early_p_up_4m30": early_4m30.p_up_4m30 if early_4m30 is not None else None,
                 "early_action": early_4m30_signal.action,

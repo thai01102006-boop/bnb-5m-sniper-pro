@@ -155,28 +155,37 @@ export function fmtDirProb(dir, pUp, correctFlag = null) {
 }
 
 export function primaryResultOf(r) {
-  if (!r) return { correct: null, sourceLabel: "", dir: null };
+  if (!r) return { correct: null, sourceLabel: "", dir: null, skipped: false };
+  if (r.primary_quality_tag === "ABSTAIN_SKIP" || r.primary_quality_tag === "OVERPRICED_SKIP") {
+    return {
+      correct: null,
+      sourceLabel: r.primary_quality_tag === "OVERPRICED_SKIP" ? "ĐẮT" : "BỎ",
+      dir: null,
+      skipped: true,
+    };
+  }
   const srcMap = { SIGNAL: "Kèo", "240": "@4p30", "180": "@3:00", "60": "@1:00" };
   if (r.primary_source) {
     return {
       correct: r.primary_correct !== undefined ? r.primary_correct : null,
       sourceLabel: srcMap[r.primary_source] || r.primary_source,
       dir: r.primary_dir || null,
+      skipped: false,
     };
   }
   if (r.had_signal && r.signal_dir) {
-    return { correct: r.signal_correct ?? null, sourceLabel: "Kèo", dir: r.signal_dir };
+    return { correct: r.signal_correct ?? null, sourceLabel: "Kèo", dir: r.signal_dir, skipped: false };
   }
-  if (r.pred_dir_240) {
-    return { correct: r.correct_240 ?? null, sourceLabel: "@4p30", dir: r.pred_dir_240 };
+  if (r.pred_dir_240 && r.lock_mode_240 !== "ABSTAIN_SKIP" && r.lock_mode_240 !== "OVERPRICED_SKIP") {
+    return { correct: r.correct_240 ?? null, sourceLabel: "@4p30", dir: r.pred_dir_240, skipped: false };
   }
-  if (r.pred_dir_180) {
-    return { correct: r.correct_180 ?? null, sourceLabel: "@3:00", dir: r.pred_dir_180 };
+  if (r.pred_dir_180 && r.lock_mode_180 !== "ABSTAIN_SKIP" && r.lock_mode_180 !== "OVERPRICED_SKIP") {
+    return { correct: r.correct_180 ?? null, sourceLabel: "@3:00", dir: r.pred_dir_180, skipped: false };
   }
   if (r.pred_dir_60) {
-    return { correct: r.correct_60 ?? null, sourceLabel: "@1:00", dir: r.pred_dir_60 };
+    return { correct: r.correct_60 ?? null, sourceLabel: "@1:00", dir: r.pred_dir_60, skipped: false };
   }
-  return { correct: null, sourceLabel: "", dir: null };
+  return { correct: null, sourceLabel: "", dir: null, skipped: false };
 }
 
 export function isSameLocalDay(epochSec, refDate) {

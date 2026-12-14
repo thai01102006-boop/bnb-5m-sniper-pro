@@ -417,8 +417,217 @@ def test_bnb_70pct_gate_qualified_and_thin_margin_warning(tmp_path: Path) -> Non
         epoch=epoch, key="240", tau_sec=212.0, tau_hi=240.0, tau_lo=210.0, deadline_sec=212.5,
         conf_thresh=0.70, fv=fv, probs=probs_hi, early_4m30=e4_hi, binance=snap,
     )
-    assert lock_res["should_lock"] is True
+    assert lock_res["should_lock"] is False
+    assert lock_res["terminal_skip"] is True
+    assert lock_res["mode"] == "OVERPRICED_SKIP"
     assert lock_res["thin_margin_warning"] is True
+
+
+def _make_pipeline(tmp_path: Path):
+    from app.agents.gemini_external_intel import GeminiExternalIntelService
+    from app.agents.trading_agents_bridge import TradingAgentsBridge
+    from app.engine.signal_pipeline import SignalPipeline
+    from app.quant.signals import SignalEngine
+
+    cfg = Settings(db_path=tmp_path / "pipe_unit.db")
+    pipe = SignalPipeline(
+        settings=cfg,
+        signal_engine=SignalEngine(cfg.fee.model_copy()),
+        trading_agents_bridge=TradingAgentsBridge(config=cfg.trading_agents, artifacts_dir=cfg.artifacts_dir),
+        gemini_intel=GeminiExternalIntelService(data_dir=tmp_path),
+    )
+    return cfg, pipe
+
+
+def test_two_stage_no_forced_deadline_and_stage2_fallback(tmp_path: Path) -> None:
+    from app.models import ProbEstimate
+    from app.quant.early_4m30 import evaluate_early_4m30
+    from app.storage.db import _enrich_prediction_row
+
+    _, pipe = _make_pipeline(tmp_path)
+    epoch = 1_794_808_800
+    now_ms = epoch * 1000 + 88_000  # tau = 212.0 <= deadline 212.5
+    bars = _make_bnb_early_bars(epoch, first_bar_delta=0.10, first_bar_tbr=0.52)
+    strike = bars[-1].open
+    snap = BinanceSnapshot(
+        ts_ms=now_ms,
+        spot_price=bars[-1].close,
+        futures_mark=bars[-1].close + 0.02,
+        binance_index=bars[-1].close,
+        klines_1m=bars,
+        last_update_ms=now_ms,
+    )
+    fv = FeatureExtractor().compute(binance=snap, strike=strike, now_sec=now_ms / 1000.0)
+    probs = ProbEstimate(
+        p_phys_up=0.60, p_cal_up=0.61, p_cal_down=0.39, confidence_band=(0.55, 0.67),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.05, vol_scale=0.90,
+        ai_dir="UP", chart_dir="UP", counter_chart=False,
+    )
+    e4_veto = evaluate_early_4m30(
+        bars_1m=bars, now_ms=now_ms, tau_sec=212.0,
+        active_strike=strike, spot_price=bars[-1].close,
+        settlement_venue="BINANCE_SPOT",
+    )
+    res_240 = pipe.evaluate_ai_window_lock(
+        epoch=epoch, key="240", tau_sec=212.0, tau_hi=240.0, tau_lo=210.0, deadline_sec=212.5,
+        conf_thresh=0.70, fv=fv, probs=probs, early_4m30=e4_veto, binance=snap,
+    )
+    assert res_240["should_lock"] is False
+    assert res_240["terminal_skip"] is True
+    assert res_240["mode"] == "ABSTAIN_SKIP"
+    assert res_240["dir"] is None
+
+    # Stage 2 (@3:00) clean fallback: conf=0.78, dist=$0.30 >= $0.18, |z|=0.85 >= 0.55 -> confirms
+    fv_180 = fv.model_copy(update={"spot_price": strike + 0.30, "z_dist": 0.85, "market_regime": "normal"})
+    probs_180 = ProbEstimate(
+        p_phys_up=0.77, p_cal_up=0.78, p_cal_down=0.22, confidence_band=(0.72, 0.84),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.20, vol_scale=0.88,
+        ai_dir="UP", chart_dir="UP", counter_chart=False,
+    )
+    res_180 = pipe.evaluate_ai_window_lock(
+        epoch=epoch, key="180", tau_sec=175.0, tau_hi=180.0, tau_lo=165.0, deadline_sec=167.0,
+        conf_thresh=0.75, fv=fv_180, probs=probs_180, binance=snap,
+    )
+    assert res_180["should_lock"] is True
+    assert res_180["dir"] == "UP"
+    assert res_180["min_payout_ratio"] == pytest.approx(0.35)
+
+    # DB grading shifts primary to @3:00 when Stage 1 is ABSTAIN_SKIP
+    row_fb = _enrich_prediction_row(
+        {
+            "epoch": epoch,
+            "lock_mode_240": "ABSTAIN_SKIP",
+            "pred_dir_240": None,
+            "p_up_240": 0.61,
+            "lock_mode_180": "AI_CONFIRMED",
+            "pred_dir_180": "UP",
+            "p_up_180": 0.78,
+            "outcome": "UP",
+            "correct_180": 1,
+        }
+    )
+    assert row_fb["primary_source"] == "180"
+    assert row_fb["primary_quality_tag"] == "QUALIFIED"
+    assert row_fb["primary_correct"] == 1
+
+
+def test_overpriced_gate_and_low_vol_chop_prob_cap(tmp_path: Path) -> None:
+    from app.models import ProbEstimate
+    from app.quant.early_4m30 import evaluate_early_4m30
+
+    _, pipe = _make_pipeline(tmp_path)
+    epoch = 1_794_808_800
+    now_ms = epoch * 1000 + 68_000  # tau = 232.0
+    # TIGHT_USD_DISTANCE (< $0.15) must trigger DELAY_VETO even with strong directional bar
+    bars_tight = _make_bnb_early_bars(epoch, first_bar_delta=0.10, first_bar_tbr=0.85)
+    strike = bars_tight[-1].open
+    e4_tight = evaluate_early_4m30(
+        bars_1m=bars_tight, now_ms=now_ms, tau_sec=232.0,
+        active_strike=strike, spot_price=strike + 0.10,
+        settlement_venue="BINANCE_SPOT",
+    )
+    assert e4_tight.lock_verdict == "DELAY_VETO"
+    assert "TIGHT_USD_DISTANCE" in e4_tight.diagnostics.failure_flags
+
+    # low_vol_chop regime clamps fake 99.5% probability to <= 0.92 (conf <= 0.92) and overpriced gate blocks > 82%
+    bars_strong = _make_bnb_early_bars(epoch, first_bar_delta=0.65, first_bar_tbr=0.90)
+    snap = BinanceSnapshot(
+        ts_ms=now_ms,
+        spot_price=bars_strong[-1].close,
+        futures_mark=bars_strong[-1].close + 0.04,
+        binance_index=bars_strong[-1].close,
+        klines_1m=bars_strong,
+        last_update_ms=now_ms,
+    )
+    fv_chop = FeatureExtractor().compute(binance=snap, strike=bars_strong[-1].open, now_sec=now_ms / 1000.0)
+    fv_chop = fv_chop.model_copy(update={"market_regime": "low_vol_chop"})
+    probs_fake = ProbEstimate(
+        p_phys_up=0.99, p_cal_up=0.005, p_cal_down=0.995, confidence_band=(0.005, 0.05),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=-0.40, vol_scale=0.65,
+        ai_dir="DOWN", chart_dir="DOWN", counter_chart=False,
+    )
+    res_chop = pipe.evaluate_ai_window_lock(
+        epoch=epoch, key="180", tau_sec=166.0, tau_hi=180.0, tau_lo=165.0, deadline_sec=167.0,
+        conf_thresh=0.75, fv=fv_chop, probs=probs_fake, binance=snap,
+    )
+    assert res_chop["should_lock"] is False
+    assert res_chop["terminal_skip"] is True
+    assert res_chop["p_up"] >= 0.08
+    assert res_chop["conf"] <= 0.92
+    assert res_chop["mode"] == "OVERPRICED_SKIP"
+
+
+def test_db_lock_mode_migration_and_abstain_grading(tmp_path: Path) -> None:
+    import sqlite3
+    from app.storage.db import _enrich_prediction_row
+
+    # Build legacy DB without lock_mode_240 / lock_mode_180
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.executescript(
+        """
+        CREATE TABLE round_predictions (
+            epoch INTEGER PRIMARY KEY,
+            round_start_ms INTEGER,
+            round_end_ms INTEGER,
+            pred_dir_240 TEXT,
+            p_up_240 REAL,
+            tau_240 REAL,
+            pred_dir_60 TEXT,
+            p_up_60 REAL,
+            had_signal INTEGER NOT NULL DEFAULT 0,
+            outcome TEXT,
+            correct_240 INTEGER,
+            correct_60 INTEGER
+        );
+        INSERT INTO round_predictions VALUES
+            (1797243600, 1797243600000, 1797243900000, 'DOWN', 0.005, 212.01, 'UP', 0.836, 0, 'UP', 0, 1);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    # Initialize DatabaseRepository on top of legacy DB -> must add missing columns without losing row
+    repo = DatabaseRepository(legacy_db)
+
+    async def _init_close() -> None:
+        await repo.initialize()
+        await repo.close()
+
+    asyncio.run(_init_close())
+    c2 = sqlite3.connect(str(legacy_db))
+    cols = {r[1] for r in c2.execute("PRAGMA table_info(round_predictions)").fetchall()}
+    rows = c2.execute("SELECT epoch, outcome FROM round_predictions").fetchall()
+    c2.close()
+    assert "lock_mode_240" in cols
+    assert "lock_mode_180" in cols
+    assert rows == [(1797243600, "UP")]
+
+    # Legacy forced deadline row (tau_240 <= 212.5, lock_mode_240 is None) must be tagged DEADLINE_SKIP
+    legacy_row = _enrich_prediction_row(
+        {"epoch": 1797243600, "pred_dir_240": "DOWN", "p_up_240": 0.005, "tau_240": 212.01, "outcome": "UP", "correct_240": 0}
+    )
+    assert legacy_row["primary_quality_tag"] == "DEADLINE_SKIP"
+    assert legacy_row["primary_qualified"] is False
+
+    # Terminal skip at both Stage 1 & Stage 2 must stay ABSTAIN_SKIP and NEVER fall back to @1:00
+    skip_row = _enrich_prediction_row(
+        {
+            "epoch": 1797244000,
+            "lock_mode_240": "ABSTAIN_SKIP",
+            "pred_dir_240": None,
+            "lock_mode_180": "ABSTAIN_SKIP",
+            "pred_dir_180": None,
+            "pred_dir_60": "UP",
+            "p_up_60": 0.85,
+            "outcome": "DOWN",
+            "correct_60": 0,
+        }
+    )
+    assert skip_row["primary_quality_tag"] == "ABSTAIN_SKIP"
+    assert skip_row["primary_source"] is None
+    assert skip_row["primary_correct"] is None
+    assert skip_row["primary_qualified"] is False
 
 
 def test_bnb_loaded_weights_and_strict_causality() -> None:
