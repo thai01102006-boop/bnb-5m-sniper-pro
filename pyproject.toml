@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "btc-5m-sniper-pro"
+version = "1.0.0"
+description = "Realtime BTC 5-minute binary prediction quant assistant with dual-mode sniper/reversal signals and walk-forward calibration"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]

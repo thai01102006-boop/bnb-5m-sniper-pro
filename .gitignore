@@ -1,0 +1,13 @@
+.venv/
+/vendor/
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+data/
+artifacts/tradingagents_runtime/
+scripts/cloudflared.exe
+.pytest_cache/
+.ruff_cache/
+*.log

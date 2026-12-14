@@ -1,0 +1,31 @@
+app = "bnb5m-sniper-pro"
+primary_region = "sin"
+
+[build]
+
+[env]
+  SNIPER_DB_PATH = "/data/bnb_sniper.db"
+  SNIPER_ENABLE_LIVE_FEEDS = "1"
+  PORT = "8080"
+
+[[mounts]]
+  source = "bnb_sniper_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/api/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

@@ -1,0 +1,122 @@
+{
+  "frozen_at_utc": "2026-12-07T06:30:12Z",
+  "calibration_scope": "train_1m.csv + val_1m.csv ONLY (holdout_sealed untouched)",
+  "model_version": "bayes-multifeed-t5-v4",
+  "files_sha256": {
+    "app/config.py": "f48b08f25c44e24998af56e4b58e4fd4750a87565c4e4ce0643b1ac94042d0f5",
+    "app/quant/probability.py": "9761ea229adc0d4af6404e81885f2e5ffd0fe18574aad0b3388aba6b67dbfb2d",
+    "app/quant/signals.py": "52d4fe2313e4049d16afd4234ad46aeeea29de04cb6bed7398111256e076b4cb",
+    "app/quant/features.py": "07569c0b74f95122884c48a907d98cdc0b7990e54aacfc4d589300cb99c73d17",
+    "artifacts/prob_model_weights.json": "bf8f3c83723c382bebb74018219d8eef5873c3a670643144bca4bd46ab92ca7f"
+  },
+  "train_val_summary": {
+    "train_checkpoints": 44924,
+    "val_checkpoints": 22796,
+    "val_ultra_strict": {
+      "rounds": 5699,
+      "signals": 31,
+      "wins": 15,
+      "losses": 16,
+      "win_rate": 0.4839,
+      "mode_a_signals": 9,
+      "mode_a_wins": 8,
+      "mode_a_win_rate": 0.8889,
+      "mode_a_net_pnl": 2.376,
+      "mode_b_signals": 22,
+      "mode_b_wins": 7,
+      "mode_b_win_rate": 0.3182,
+      "mode_b_net_pnl": 12.1353,
+      "profit_factor": 1.6102,
+      "net_pnl_usdt": 14.5113,
+      "latency_3s_net_pnl": 6.1801,
+      "latency_8s_net_pnl": 0.449,
+      "brier": 0.154488,
+      "ece": 0.015139
+    },
+    "val_standard": {
+      "rounds": 5699,
+      "signals": 45,
+      "win_rate": 0.5111,
+      "mode_a_signals": 19,
+      "mode_a_win_rate": 0.7368,
+      "mode_b_signals": 26,
+      "mode_b_win_rate": 0.3462,
+      "profit_factor": 1.7374,
+      "net_pnl_usdt": 24.7834
+    },
+    "walkforward_oos_aggregate": {
+      "rounds": 10158,
+      "hours": 846.5,
+      "signals": 67,
+      "signals_per_hour": 0.079,
+      "wins": 41,
+      "losses": 26,
+      "win_rate": 0.6119,
+      "mode_a_signals": 35,
+      "mode_a_wins": 31,
+      "mode_a_win_rate": 0.8857,
+      "mode_a_profit_factor": 2.462,
+      "mode_a_net_pnl_usdt": 12.97,
+      "mode_a_unit_return": 0.1349,
+      "mode_b_signals": 32,
+      "mode_b_wins": 10,
+      "mode_b_win_rate": 0.3125,
+      "mode_b_profit_factor": 1.5872,
+      "mode_b_net_pnl_usdt": 15.97,
+      "mode_b_unit_return": 0.8501,
+      "mode_b_avg_multiplier": 5.16,
+      "mode_b_positive_folds": 4,
+      "profit_factor": 1.8024,
+      "aggregate_profit_factor": 1.8024,
+      "avg_fold_profit_factor": 1.7989,
+      "positive_folds": 4,
+      "net_pnl_usdt_1x": 28.93,
+      "expectancy_usdt_1x": 0.4318,
+      "max_drawdown_pct": 5.39,
+      "brier": 0.155593,
+      "ece": 0.010546,
+      "slippage_1_5x": {
+        "signals": 47,
+        "win_rate": 0.5532,
+        "profit_factor": 1.6163,
+        "net_pnl_usdt": 17.11
+      },
+      "slippage_2_0x": {
+        "signals": 31,
+        "win_rate": 0.4194,
+        "profit_factor": 1.38,
+        "net_pnl_usdt": 8.04
+      },
+      "latency_3s": {
+        "signals": 59,
+        "invalidated": 8,
+        "win_rate": 0.5593,
+        "mode_a_signals": 28,
+        "mode_a_win_rate": 0.8571,
+        "mode_a_profit_factor": 1.7488,
+        "mode_a_net_pnl_usdt": 6.84,
+        "profit_factor": 1.3984,
+        "net_pnl_usdt": 15.09
+      },
+      "latency_8s": {
+        "signals": 52,
+        "invalidated": 15,
+        "win_rate": 0.5,
+        "mode_a_signals": 22,
+        "mode_a_win_rate": 0.8182,
+        "mode_a_profit_factor": 1.2657,
+        "mode_a_net_pnl_usdt": 2.66,
+        "profit_factor": 1.016,
+        "net_pnl_usdt": 0.65
+      },
+      "with_kill_switches": {
+        "signals": 42,
+        "risk_blocked": 25,
+        "win_rate": 0.6667,
+        "profit_factor": 0.8095,
+        "net_pnl_usdt": -4.19,
+        "max_drawdown_pct": 4.55
+      }
+    }
+  }
+}

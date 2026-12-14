@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#04060a" />
+  <title>BNB 5m Sniper Pro — Dự đoán Tăng/Giảm 5 Phút</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2304060a'/%3E%3Cpath d='M36 8L14 36h16l-4 20 24-28H34z' fill='%2310b981'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207f" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- SECTION 1: Compact Topbar -->
+    <header class="topbar" id="section-topbar">
+      <div class="topbar-main">
+        <div class="brand-group">
+          <div class="brand-badge">⚡ 5M QUANT</div>
+          <div class="brand-copy">
+            <h1 class="brand-title">BNB 5m Sniper Pro</h1>
+            <p class="brand-sub">Binance BNBUSDT 5p • Sát Giá $0.01 • Action-First</p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="health-pills" aria-label="Trạng thái kết nối">
+            <span class="pill" id="badge-ws"><span class="dot"></span>WS: Chờ</span>
+            <span class="pill" id="badge-binance"><span class="dot"></span>Binance</span>
+            <span class="pill" id="badge-poly"><span class="dot"></span>Polymarket 5p</span>
+            <span class="pill ok" id="badge-venue" title="Nguồn giá mở/đóng nến Settlement"><span class="dot"></span>BINANCE SPOT</span>
+            <span class="pill ok" id="badge-macro-guard" title="MacroRegimeGuard bảo vệ vĩ mô"><span class="dot"></span>Macro: NORMAL</span>
+          </div>
+
+          <div class="audio-inline" role="group" aria-label="Âm thanh và giọng nói">
+            <button type="button" class="btn btn-xs btn-amber" id="btn-audio-unlock" title="Mở khóa chuông báo &amp; giọng nói tiếng Việt cho kèo 5p">
+              🔔 Âm báo kèo 5p
+            </button>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-audio-mute" aria-pressed="false" title="Bật hoặc tắt âm báo kèo 5p">
+              🔊 Bật
+            </button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btn-audio-test" title="Gửi POST /api/alerts/test và phát thử chuông + giọng đọc kèo 4p30">
+              Test kèo 4p30
+            </button>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-gemini-open" title="Gắn Gemini API Key để quét tin BNB &amp; vĩ mô ngoài">
+              🔑 API Key Gemini
+            </button>
+          </div>
+
+          <div class="lan-inline">
+            <a href="#" id="lan-url-link" class="lan-url" target="_blank" rel="noopener">Đang dò LAN...</a>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-copy-lan">Copy</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btn-toggle-qr" aria-expanded="false">QR Wi-Fi</button>
+          </div>
+
+          <div class="profile-switch" role="group" aria-label="Độ khắt khe tín hiệu">
+            <button type="button" class="seg-btn active" id="btn-profile-strict" data-profile="ULTRA_STRICT">
+              Siêu khắt khe A+
+            </button>
+            <button type="button" class="seg-btn" id="btn-profile-standard" data-profile="STANDARD">
+              Chuẩn
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="qr-drawer hidden" id="qr-drawer">
+        <img id="qr-img" src="/api/qr.svg" alt="QR mở trên điện thoại qua Wi-Fi" />
+        <div class="qr-caption">
+          <strong>Quét mã QR để mở trên điện thoại qua Wi-Fi LAN</strong>
+          <p class="muted-sm">Điện thoại và PC cần dùng chung một mạng Wi-Fi.</p>
+          <div id="lan-url-list" class="lan-url-list"></div>
+        </div>
+      </div>
+    </header>
+
+    <!-- SECTION 2: Hero Action & 5m Cycle Panel -->
+    <section class="card hero-panel" id="section-hero">
+      <div class="hero-top-grid">
+        <div class="countdown-block">
+          <div class="label-xs">ĐẾM NGƯỢC PHIÊN 5 PHÚT (:00 / :05)</div>
+          <div class="countdown-row">
+            <span class="countdown-timer" id="countdown-timer">05:00</span>
+            <span class="round-expiry" id="round-expiry">Hết hạn: --:--:--</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="round-progress" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="btc-price-grid">
+          <div class="price-box">
+            <span class="label-xs">BNB SPOT / INDEX</span>
+            <span class="price-val" id="val-spot-price">$--,--</span>
+            <span class="delta-badge neutral" id="val-delta-strike">Chênh Strike: --</span>
+          </div>
+          <div class="price-box">
+            <span class="label-xs">FUTURES MARK • BASIS</span>
+            <span class="price-val-sm" id="val-fut-mark">$--,--</span>
+            <span class="muted-xs" id="val-micro-summary">Lead-Lag: -- • CVD60: --</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Strike Panel: Mức giá cần vượt qua -->
+      <div class="strike-panel">
+        <div class="strike-top">
+          <div class="strike-main">
+            <div class="label-xs">MỨC GIÁ CẦN VƯỢT QUA (PRICE TO BEAT)</div>
+            <div class="strike-active-row">
+              <span class="strike-active-val" id="val-active-strike">$--,--</span>
+              <span class="source-chip" id="val-strike-source">AUTO</span>
+            </div>
+          </div>
+          <div class="strike-refs">
+            <span><span class="muted-xs">Binance 5m Open:</span> <strong id="val-binance-strike">$--</strong></span>
+            <span><span class="muted-xs">Polymarket:</span> <strong id="val-poly-strike">$--</strong></span>
+            <span><span class="muted-xs">Gap:</span> <strong id="val-strike-gap">--</strong></span>
+          </div>
+        </div>
+
+        <div class="strike-controls">
+          <div class="quick-step-group" role="group" aria-label="Chỉnh nhanh Strike 1 chạm">
+            <button type="button" class="btn btn-step" data-step="-0.50">-0.50</button>
+            <button type="button" class="btn btn-step" data-step="-0.10">-0.10</button>
+            <button type="button" class="btn btn-step" data-step="-0.01">-0.01</button>
+            <button type="button" class="btn btn-step" data-step="0.01">+0.01</button>
+            <button type="button" class="btn btn-step" data-step="0.10">+0.10</button>
+            <button type="button" class="btn btn-step" data-step="0.50">+0.50</button>
+          </div>
+          <div class="manual-input-group">
+            <input type="number" step="0.01" id="input-manual-strike" placeholder="Nhập Strike..." inputmode="decimal" />
+            <button type="button" class="btn btn-cyan" id="btn-apply-strike">Áp dụng</button>
+          </div>
+          <div class="strike-preset-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-use-poly-strike">Đồng bộ Polymarket</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-strike">Tự động</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Position Guard Bar ("Xác nhận đã vào kèo" + Rapid Exit Alarm) -->
+      <div class="pos-guard-bar state-idle" id="position-guard-bar" role="region" aria-label="Xác nhận vào kèo và cảnh báo thoát sớm">
+        <div class="pos-guard-main">
+          <div class="pos-guard-top">
+            <span class="pos-guard-badge" id="pos-guard-badge">🛡️ CHƯA VÀO KÈO</span>
+            <strong class="pos-guard-status" id="pos-guard-status">Chỉ cảnh báo dồn dập khi bạn xác nhận đã vào kèo</strong>
+          </div>
+          <span class="pos-guard-metrics muted-xs" id="pos-guard-metrics">Bấm xác nhận sau khi khớp lệnh trên Binance • Tự tắt khi hết phiên</span>
+          <div class="pos-guard-reason hidden" id="pos-guard-reason"></div>
+        </div>
+        <div class="pos-guard-actions">
+          <div class="pos-guard-btn-group" id="pos-guard-idle-controls">
+            <button type="button" class="btn btn-xs btn-emerald" id="btn-pos-confirm-auto">✅ Xác nhận đã vào kèo</button>
+            <button type="button" class="btn btn-xs btn-up-soft" id="btn-pos-enter-up">Vào UP</button>
+            <button type="button" class="btn btn-xs btn-down-soft" id="btn-pos-enter-down">Vào DOWN</button>
+            <button type="button" class="btn btn-xs btn-danger-soft" id="btn-pos-test-alarm" title="Nghe thử tiếng còi báo động dồn dập khi kèo nguy hiểm">🚨 Test còi</button>
+          </div>
+          <div class="pos-guard-btn-group hidden" id="pos-guard-active-controls">
+            <button type="button" class="btn btn-xs btn-amber" id="btn-pos-snooze">🔇 Im còi 20s</button>
+            <button type="button" class="btn btn-xs btn-danger" id="btn-pos-exit">✖ Đã thoát kèo</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-split">
+        <!-- Live Chart -->
+        <div class="chart-panel">
+          <div class="chart-toolbar">
+            <div class="chart-title">
+              <span>Biểu đồ nến BNBUSDT &amp; Strike</span>
+              <span class="muted-xs" id="chart-meta">Z-dist: -- • σ1m: -- • MTF: --</span>
+            </div>
+            <div class="tf-toggle">
+              <button type="button" class="seg-btn active" id="btn-tf-1m" data-tf="1m">1m</button>
+              <button type="button" class="seg-btn" id="btn-tf-5m" data-tf="5m">5m</button>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="priceChart"></canvas>
+          </div>
+        </div>
+
+        <!-- Results Panel alongside Chart (Per-5m Result Strip & Wilson 95% CI) -->
+        <div class="results-panel result-strip-section" id="section-results">
+          <div class="strip-header">
+            <div class="strip-title-group">
+              <span class="mode-tag tag-stats">KẾT QUẢ PHIÊN 5P &amp; WILSON 95% CI</span>
+              <div class="capture-chips">
+                <span class="fx-chip" id="cap-scan">Giá Spot: --</span>
+                <span class="fx-chip" id="cap-500">@5:00: Chờ</span>
+                <span class="fx-chip" id="cap-240">@4p–3p30: Chờ</span>
+                <span class="fx-chip" id="cap-180">@3:00: Chờ</span>
+                <span class="fx-chip" id="cap-60">@1:00: Chờ</span>
+              </div>
+            </div>
+            <span class="muted-xs" id="val-polymarket-meta">Polymarket: --</span>
+          </div>
+
+          <div class="ai-insight-bar" id="ai-insight-bar">
+            <div class="ai-insight-badges">
+              <span class="ai-lock-badge" id="ai-lock-badge">🧠 AI CANH CHỐT KQ</span>
+              <span class="ai-intervention-badge neutral" id="ai-intervention-badge">NEUTRAL</span>
+              <span class="ai-ta-rating-chip" id="ai-ta-rating-chip">TA: --</span>
+            </div>
+            <div class="ai-insight-body">
+              <div class="ai-insight-headline" id="ai-insight-headline">AI đang phân tích đa nguồn Spot + Futures + Index...</div>
+              <div class="muted-xs" id="ai-insight-text">Chờ dữ liệu đồng bộ để điều khiển chốt từng mốc.</div>
+              <div class="ai-insight-reason hidden" id="ai-insight-reason"></div>
+            </div>
+          </div>
+
+          <div class="result-strip-grid">
+            <div class="last-round-card" id="last-round-card">
+              <div class="last-round-info">
+                <div class="muted-xs" id="last-round-time">Phiên vừa chốt: Chờ phiên 5p đầu tiên...</div>
+                <div class="last-round-prices" id="last-round-prices">Strike: -- → Final: --</div>
+                <div class="muted-xs" id="last-round-preds">@4p–3p30: -- • @3:00: -- • @1:00: --</div>
+              </div>
+              <div class="last-round-badge" id="last-round-badge">— CHỜ</div>
+            </div>
+
+            <div class="accuracy-mini-grid">
+              <div class="stat-tile">
+                <span class="label-xs">ĐỘ CHÍNH XÁC @4P–3P30</span>
+                <strong id="acc-240-main">0/0 (0.0%)</strong>
+                <span class="muted-xs" id="acc-240-ci">CI 95%: --</span>
+              </div>
+              <div class="stat-tile">
+                <span class="label-xs">ĐỘ CHÍNH XÁC @3:00</span>
+                <strong id="acc-180-main">0/0 (0.0%)</strong>
+                <span class="muted-xs" id="acc-180-ci">CI 95%: --</span>
+              </div>
+              <div class="stat-tile">
+                <span class="label-xs">ĐỘ CHÍNH XÁC @1:00</span>
+                <strong id="acc-60-main">0/0 (0.0%)</strong>
+                <span class="muted-xs" id="acc-60-ci">CI 95%: --</span>
+              </div>
+              <div class="stat-tile">
+                <span class="label-xs">PHIÊN CÓ KÈO A+/B</span>
+                <strong id="acc-sig-main">0/0 (0.0%)</strong>
+                <span class="muted-xs" id="acc-sig-ci">CI 95%: --</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounds-12-wrap">
+            <div class="rounds-12-head">
+              <span class="muted-xs" id="rounds-12-label">12 phiên gần nhất (chấm mốc sớm • ★ = Có kèo):</span>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-toggle-today-rounds" aria-expanded="false">
+                Xem tất cả hôm nay (0 phiên) ▾
+              </button>
+            </div>
+            <div class="rounds-12-strip" id="strip-12">
+              <span class="muted-xs">Chưa có phiên chốt.</span>
+            </div>
+
+            <div class="today-rounds-drawer hidden" id="today-rounds-drawer">
+              <div class="today-drawer-bar">
+                <span class="muted-xs" id="today-rounds-summary">Hôm nay: Đúng 0/0 (0.0%)</span>
+                <div class="today-scope-btns" role="group" aria-label="Phạm vi phiên">
+                  <button type="button" class="seg-btn active" id="btn-scope-today" data-scope="today">Hôm nay</button>
+                  <button type="button" class="seg-btn" id="btn-scope-all" data-scope="all">Tất cả đã lưu</button>
+                </div>
+              </div>
+              <div class="today-table-scroll">
+                <table class="today-rounds-table">
+                  <thead>
+                    <tr>
+                      <th>Phiên</th>
+                      <th>Kết quả</th>
+                      <th>@4p–3p30</th>
+                      <th>@3:00</th>
+                      <th>@1:00</th>
+                      <th>Chốt chính</th>
+                    </tr>
+                  </thead>
+                  <tbody id="today-rounds-tbody">
+                    <tr><td colspan="6" class="empty-row">Chưa có dữ liệu phiên.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: Unified Decision Banner & Risk Metrics -->
+    <section class="card decision-section" id="section-decision">
+      <!-- 15s HỦY KÈO Abort Alert -->
+      <div class="abort-banner hidden" id="abort-banner" role="alert">
+        ⚠️ HỦY KÈO — QUÁ GIÁ P_MAX HOẶC TÍN HIỆU RÚT! Không vào lệnh.
+      </div>
+
+      <!-- High-Visibility 5m Entry Alert Flash Banner -->
+      <div class="entry-alert-banner hidden" id="entry-alert-banner" role="status" aria-live="assertive">
+        <div class="entry-alert-main">
+          <span class="entry-alert-tier" id="entry-alert-tier">🔔 ÂM BÁO KÈO 5P</span>
+          <strong class="entry-alert-title" id="entry-alert-title">Đang chờ tín hiệu vào kèo...</strong>
+          <span class="entry-alert-meta muted-xs" id="entry-alert-meta"></span>
+        </div>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-dismiss-entry-alert" aria-label="Đóng thông báo">✕</button>
+      </div>
+
+      <!-- @5:00 Pre-Open 15s -> 0s Countdown Banner (Action-First) -->
+      <div class="pre-open-banner hidden" id="pre-open-banner" role="status" aria-live="polite">
+        <div class="pre-open-badge" id="pre-open-badge">⏳ SẮP MỞ PHIÊN @5:00</div>
+        <div class="pre-open-copy">
+          <strong id="pre-open-title">CHUẨN BỊ VÀO KÈO MỚI</strong>
+          <span class="muted-xs" id="pre-open-meta">Tỷ lệ ăn tối thiểu: -- • P_max: --</span>
+        </div>
+      </div>
+
+      <div class="decision-main-row">
+        <div class="decision-banner banner-wait" id="decision-banner">
+          <div class="decision-head">
+            <span class="mode-badge badge-wait" id="decision-mode-badge">NO TRADE</span>
+            <div class="mode-health-tags">
+              <span class="mini-tag" id="tag-mode-c-status">MODE C (4p–3p30): 0/10</span>
+              <span class="mini-tag" id="tag-mode-a-status">MODE A: 0/8</span>
+              <span class="mini-tag" id="tag-mode-b-status">MODE B: 0/7</span>
+            </div>
+          </div>
+          <div class="decision-action" id="decision-action">NO TRADE — ĐỨNG NGOÀI</div>
+          <div class="decision-summary" id="decision-summary">
+            Đang quét đồng thuận đa khung 1m-5m-15m, CVD &amp; giá Polymarket...
+          </div>
+        </div>
+
+        <div class="decision-metrics">
+          <div class="metric-tile highlight-tile">
+            <span class="label-xs">GIÁ SHARE TỐI ĐA (P_max)</span>
+            <strong id="decision-pmax">$--</strong>
+            <span class="muted-xs" id="decision-ask">Ask hiện tại: --</span>
+          </div>
+          <div class="metric-tile highlight-cyan">
+            <span class="label-xs">USDT KELLY ĐỀ XUẤT</span>
+            <strong id="decision-stake">$0.00</strong>
+            <span class="muted-xs" id="decision-payout">Thắng nhận: $0.00</span>
+          </div>
+          <div class="metric-tile">
+            <span class="label-xs">XÁC SUẤT P(WIN)</span>
+            <strong id="decision-prob">--%</strong>
+            <span class="muted-xs" id="decision-ev">EV: -- • Payoff: --</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Priority: @4p-3p30s Early 5m Card -->
+      <div class="early-4m30-card" id="early-4m30-card">
+        <div class="early-4m30-head">
+          <div class="early-4m30-title-group">
+            <span class="mode-tag tag-early4m30">🎯 KÈO SỚM 4P–3P30S (ƯU TIÊN)</span>
+            <span class="early-action-badge wait" id="early-4m30-action-badge">CHỜ MỐC 4P–3P30S</span>
+          </div>
+          <div class="early-4m30-badges">
+            <span class="pr-r4-badge gated" id="early-4m30-r4-badge">🔒 R4 KHÓA CHẨN ĐOÁN</span>
+            <span class="early-lock-badge" id="early-4m30-lock-badge">OUT_OF_WINDOW</span>
+            <span class="fx-chip" id="early-4m30-audio-chip">🔔 Âm báo 5p: Chờ mở khóa</span>
+          </div>
+        </div>
+
+        <div class="early-4m30-summary-box">
+          <div class="early-4m30-setup-title" id="early-4m30-setup-title">Đang canh cửa sổ @4p–3p30s (tau 210s–240s)...</div>
+          <div class="early-4m30-explanation" id="early-4m30-explanation">
+            Mô hình early-4m30-l2-v1 + TradingAgents sẽ chấm hướng, lọc bẫy đảo chiều phút đầu và phát âm báo khi có kèo đạt chuẩn R4.
+          </div>
+        </div>
+
+        <div class="early-4m30-metrics-grid">
+          <div class="pr-metric-tile">
+            <span class="label-xs">P(WIN) 4P–3P30 CALIBRATED</span>
+            <strong id="early-4m30-prob">--%</strong>
+            <span class="muted-xs" id="early-4m30-prob-sub">P(Tăng): -- • Hướng: --</span>
+          </div>
+          <div class="pr-metric-tile">
+            <span class="label-xs">TRADINGAGENTS ĐỒNG THUẬN</span>
+            <strong id="early-4m30-ta">--</strong>
+            <span class="muted-xs" id="early-4m30-ta-sub">Hội đồng 16-node: --</span>
+          </div>
+          <div class="pr-metric-tile">
+            <span class="label-xs">P_MAX &amp; POLY ASK 4P30</span>
+            <strong id="early-4m30-pmax">--</strong>
+            <span class="muted-xs" id="early-4m30-ask-edge">Ask: -- • Edge: --</span>
+          </div>
+          <div class="pr-metric-tile">
+            <span class="label-xs">HOLDOUT WR / 95% CI / EV</span>
+            <strong id="early-4m30-holdout">R4 Chẩn đoán</strong>
+            <span class="muted-xs" id="early-4m30-holdout-sub">Chờ đạt Holdout + CLOB EV &gt; 0</span>
+          </div>
+        </div>
+
+        <div class="early-4m30-diag-row">
+          <div class="early-4m30-chips" id="early-4m30-chips">
+            <span class="fx-chip">CLV 1m: --</span>
+            <span class="fx-chip">Wick ngược: --</span>
+            <span class="fx-chip">NTVI Align: --</span>
+            <span class="fx-chip">Flips &lt;1m: --</span>
+          </div>
+          <div class="muted-xs" id="early-4m30-reasons"></div>
+        </div>
+      </div>
+
+      <!-- A. @5:00 Post-Round Recommendation & Counter-Trend Candlestick Card -->
+      <div class="post-round-card" id="post-round-card">
+        <div class="post-round-head">
+          <div class="post-round-title-group">
+            <span class="mode-tag tag-postround">@5:00 ĐỀ XUẤT ĐẦU PHIÊN &amp; NẾN NGƯỢC XU THẾ</span>
+            <span class="pr-action-badge wait" id="pr-action-badge">ĐỨNG NGOÀI ĐẦU PHIÊN (LỌC BẪY NHIỄU)</span>
+          </div>
+          <div class="post-round-badges">
+            <span class="pr-r4-badge gated" id="pr-r4-badge">🔒 R4 CHẨN ĐOÁN</span>
+            <span class="pr-rule-chip" id="pr-rule-chip">NONE</span>
+          </div>
+        </div>
+
+        <div class="pr-summary-box">
+          <div class="pr-rule-name" id="pr-rule-name">Chưa có tín hiệu @5:00 đạt chuẩn</div>
+          <div class="pr-explanation" id="pr-explanation">Đang quét nến khép kín trước giờ mở phiên &amp; dòng tiền đa sàn...</div>
+        </div>
+
+        <div class="pr-metrics-grid">
+          <div class="pr-metric-tile">
+            <span class="label-xs">HOLDOUT WR</span>
+            <strong id="pr-holdout-wr">--</strong>
+          </div>
+          <div class="pr-metric-tile">
+            <span class="label-xs">WILSON 95% CI</span>
+            <strong id="pr-holdout-ci">--</strong>
+          </div>
+          <div class="pr-metric-tile">
+            <span class="label-xs">EV SAU PHÍ</span>
+            <strong id="pr-holdout-ev">--</strong>
+          </div>
+          <div class="pr-metric-tile">
+            <span class="label-xs">MẪU HOLDOUT / ASK</span>
+            <strong id="pr-holdout-n">--</strong>
+          </div>
+        </div>
+
+        <div class="ct-state-strip" id="ct-state-strip">
+          <div class="ct-strip-head">
+            <span class="ct-status-badge" id="ct-status-badge">NGƯỢC XU THẾ: BÌNH THƯỜNG</span>
+            <div class="ct-chips">
+              <span class="fx-chip" id="ct-rsi2">RSI(2): --</span>
+              <span class="fx-chip" id="ct-bb">BB%B: --</span>
+              <span class="fx-chip" id="ct-zvwap">Z_VWAP: --</span>
+              <span class="fx-chip" id="ct-streak">Streak: --</span>
+              <span class="fx-chip" id="ct-cvd-div">CVD Div: --</span>
+              <span class="fx-chip" id="ct-absorb">Hấp thụ: --</span>
+            </div>
+          </div>
+          <div class="muted-xs" id="ct-summary-vi">Đang đo trạng thái kiệt sức &amp; chạy ngược xu thế...</div>
+        </div>
+
+        <div class="pr-factors-grid">
+          <div class="pr-factor-col">
+            <div class="pr-subhead">Cơ sở kích hoạt (@5:00 &amp; Dòng tiền)</div>
+            <ul class="pr-factors-list" id="pr-triggers-list">
+              <li class="muted-xs">Chưa có yếu tố kích hoạt đạt chuẩn M2.</li>
+            </ul>
+          </div>
+          <div class="pr-factor-col">
+            <div class="pr-subhead">Bộ lọc nhiễu &amp; Cảnh báo R4</div>
+            <ul class="pr-factors-list" id="pr-counters-list">
+              <li class="muted-xs">Đang kiểm tra các điều kiện lọc bẫy nhiễu...</li>
+            </ul>
+            <div class="muted-xs pr-caveat" id="pr-holdout-caveat"></div>
+          </div>
+        </div>
+
+        <details class="pattern-scan-details" id="pattern-scan-details">
+          <summary class="pattern-scan-summary" id="pattern-scan-summary">
+            <span>🕯️ Mẫu hình nến &amp; Ngược xu thế phát hiện (<strong id="pattern-scan-count">0</strong>)</span>
+            <span class="muted-xs">Phân tách R4 Đạt chuẩn M2 vs R4 Khóa chẩn đoán (Nhấn để xem)</span>
+          </summary>
+          <div class="pattern-scan-grid" id="pattern-scan-grid">
+            <div class="muted-xs">Chưa phát hiện mẫu hình nến nổi bật.</div>
+          </div>
+        </details>
+      </div>
+
+      <!-- B. Hội Đồng Đa Tác Tử TradingAgents (TauricResearch) Collapsible & Tabbed Panel -->
+      <details class="trading-agents-panel" id="trading-agents-panel">
+        <summary class="ta-summary" id="trading-agents-summary">
+          <div class="ta-summary-left">
+            <span class="ta-title">🏛️ Hội Đồng Đa Tác Tử TradingAgents (TauricResearch)</span>
+            <span class="ta-engine-badge" id="ta-engine-badge">QUANT_MICROSTRUCTURE</span>
+            <span class="ta-pill gemini-pill" id="ta-gemini-badge">Gemini ngoài: Chưa có Key</span>
+          </div>
+          <div class="ta-summary-pills">
+            <span class="ta-pill rating" id="ta-rating-badge">PM: Hold</span>
+            <span class="ta-pill trader" id="ta-trader-badge">Trader: Hold</span>
+            <span class="ta-pill intervention" id="ta-intervention-badge">NEUTRAL</span>
+            <span class="ta-pill bvb" id="ta-bvb-badge">Bull 0.0 vs Bear 0.0</span>
+            <span class="muted-xs ta-toggle-hint">(Nhấn để mở)</span>
+          </div>
+        </summary>
+
+        <div class="ta-panel-body">
+          <div class="gemini-intel-box" id="gemini-intel-box">
+            <div class="gemini-intel-head">
+              <div class="gemini-intel-title-wrap">
+                <span class="gemini-box-title">🔑 Gemini API Key &amp; Tin tức BNB / Vĩ mô Ngoài (Google Search)</span>
+                <span class="fx-chip" id="gemini-status-pill">Chưa cấu hình</span>
+                <span class="fx-chip hidden" id="gemini-macro-pill">Vĩ mô: LOW</span>
+                <span class="fx-chip hidden" id="gemini-sentiment-pill">NEUTRAL</span>
+              </div>
+              <span class="muted-xs">Lấy tin BNB, thanh lý &amp; lịch CPI/NFP/FOMC thực mỗi 3 phút (key lưu cục bộ trên máy).</span>
+            </div>
+            <div class="gemini-key-row">
+              <div class="gemini-input-wrap">
+                <input
+                  type="password"
+                  id="input-gemini-key"
+                  class="gemini-key-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Dán Gemini API Key (AIza...) để quét tin ngoài"
+                />
+                <button type="button" class="btn btn-xs btn-secondary" id="btn-gemini-vis" title="Hiện hoặc ẩn API key">👁</button>
+              </div>
+              <select id="select-gemini-model" class="gemini-model-select" aria-label="Chọn model Gemini">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh, miễn phí — mặc định)</option>
+                <option value="gemini-3.5-flash">gemini-3.5-flash (Cân bằng)</option>
+                <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Phân tích sâu)</option>
+                <option value="gemini-flash-latest">gemini-flash-latest</option>
+              </select>
+              <label class="gemini-ta-check" title="Bật nếu muốn dùng Gemini thay cho model cục bộ cho cả 16 nút AI (tốn thêm quota hơn)">
+                <input type="checkbox" id="chk-gemini-ta-llm" />
+                <span>Dùng cho 16 nút AI</span>
+              </label>
+              <div class="gemini-btn-group">
+                <button type="button" class="btn btn-xs btn-cyan" id="btn-gemini-save">💾 Lưu &amp; Quét tin</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btn-gemini-refresh">🔄 Quét tin</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btn-gemini-clear">🗑️ Xóa key</button>
+              </div>
+            </div>
+            <div class="gemini-intel-readout" id="gemini-intel-output">
+              <div class="gemini-intel-summary muted-xs" id="gemini-intel-summary">Chưa nhập Gemini API Key — Hội đồng AI hiện chỉ phân tích dữ liệu Binance &amp; Polymarket nội bộ.</div>
+              <ul class="gemini-intel-headlines hidden" id="gemini-intel-headlines"></ul>
+              <div class="gemini-intel-sources hidden" id="gemini-intel-sources"></div>
+            </div>
+          </div>
+
+          <div class="ta-toolbar">
+            <span class="muted-xs" id="ta-meta-line">BNB-USD • Chờ đồng bộ Hội đồng...</span>
+            <div class="ta-toolbar-actions">
+              <span class="muted-xs ta-eval-status hidden" id="ta-eval-status"></span>
+              <button type="button" class="btn btn-xs btn-cyan" id="btn-ta-evaluate">🔄 Phân tích lại AI</button>
+            </div>
+          </div>
+
+          <div class="ta-tabs" role="tablist" aria-label="Góc nhìn Hội đồng TradingAgents">
+            <button type="button" class="seg-btn active" role="tab" aria-selected="true" id="ta-tab-btn-overview" data-ta-tab="overview">Tổng quan</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" id="ta-tab-btn-analysts" data-ta-tab="analysts">Analysts</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" id="ta-tab-btn-debate" data-ta-tab="debate">Bull vs Bear</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" id="ta-tab-btn-risk" data-ta-tab="risk">Risk Team</button>
+          </div>
+
+          <div class="ta-tab-pane" id="ta-pane-overview" role="tabpanel">
+            <div class="ta-cards-grid">
+              <div class="ta-card">
+                <div class="ta-card-title">Portfolio Manager Decision</div>
+                <div class="ta-card-body" id="ta-portfolio-decision">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">Trader Proposal</div>
+                <div class="ta-card-body" id="ta-trader-proposal">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">Can Thiệp AI &amp; Lý Giải</div>
+                <div class="ta-card-body" id="ta-explanation-vi">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">Kế Hoạch Nghiên Cứu (Research Manager)</div>
+                <div class="ta-card-body" id="ta-research-plan">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ta-tab-pane hidden" id="ta-pane-analysts" role="tabpanel">
+            <div class="ta-cards-grid ta-cols-3">
+              <div class="ta-card">
+                <div class="ta-card-title">Market Analyst (Kỹ thuật &amp; Nến)</div>
+                <div class="ta-card-body" id="ta-market-report">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">Sentiment / Orderflow Analyst</div>
+                <div class="ta-card-body" id="ta-sentiment-report">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">News / Polymarket Analyst</div>
+                <div class="ta-card-body" id="ta-news-report">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ta-tab-pane hidden" id="ta-pane-debate" role="tabpanel">
+            <div class="ta-bvb-score-box">
+              <div class="ta-bvb-labels">
+                <span class="pnl-pos">🐂 Bull: <strong id="ta-bull-score">0.0</strong>/10</span>
+                <span class="muted-xs" id="ta-bvb-diff">Chênh lệch: 0.0</span>
+                <span class="pnl-neg">🐻 Bear: <strong id="ta-bear-score">0.0</strong>/10</span>
+              </div>
+              <div class="ta-bvb-track">
+                <div class="ta-bvb-fill-bull" id="ta-bvb-bar-bull" style="width: 50%"></div>
+                <div class="ta-bvb-fill-bear" id="ta-bvb-bar-bear" style="width: 50%"></div>
+              </div>
+            </div>
+            <div class="ta-cards-grid">
+              <div class="ta-card ta-card-bull">
+                <div class="ta-card-title">🐂 Bull Researcher</div>
+                <div class="ta-card-body" id="ta-bull-thesis">--</div>
+              </div>
+              <div class="ta-card ta-card-bear">
+                <div class="ta-card-title">🐻 Bear Researcher</div>
+                <div class="ta-card-body" id="ta-bear-thesis">--</div>
+              </div>
+              <div class="ta-card ta-span-full">
+                <div class="ta-card-title">⚖️ Research Manager Kết Luận</div>
+                <div class="ta-card-body" id="ta-research-manager">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ta-tab-pane hidden" id="ta-pane-risk" role="tabpanel">
+            <div class="ta-cards-grid ta-cols-3">
+              <div class="ta-card">
+                <div class="ta-card-title">⚡ Aggressive Risk</div>
+                <div class="ta-card-body" id="ta-risk-aggressive">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">⚖️ Neutral Risk</div>
+                <div class="ta-card-body" id="ta-risk-neutral">--</div>
+              </div>
+              <div class="ta-card">
+                <div class="ta-card-title">🛡️ Conservative Risk</div>
+                <div class="ta-card-body" id="ta-risk-conservative">--</div>
+              </div>
+            </div>
+            <div class="ta-card">
+              <div class="ta-card-title">🏛️ Quyết Định Quản Trị Rủi Ro &amp; Portfolio Manager</div>
+              <div class="ta-card-body" id="ta-risk-summary">--</div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="gate-details">
+        <summary class="gate-summary-line" id="gate-summary-line">
+          Chi tiết cổng lọc (Mode C 4p–3p30 / Mode A / Mode B) — Nhấn để xem
+        </summary>
+        <div class="gate-compact-grid">
+          <div>
+            <div class="gate-col-title">MODE C • Vào Sớm 4p–3p30</div>
+            <ul class="gate-list" id="mode-c-gates"></ul>
+          </div>
+          <div>
+            <div class="gate-col-title">MODE A • Sniper Thuận Xu Hướng</div>
+            <ul class="gate-list" id="mode-a-gates"></ul>
+          </div>
+          <div>
+            <div class="gate-col-title">MODE B • Đảo Chiều Giá Rẻ (x3–x8)</div>
+            <ul class="gate-list" id="mode-b-gates"></ul>
+          </div>
+        </div>
+      </details>
+
+      <!-- R4 Holdout Guardrail Collapsible Bar (collapsed by default; keeps full info accessible) -->
+      <details class="holdout-guard-banner holdout-guard-collapsible hidden" id="holdout-guard-banner" role="alert">
+        <summary class="holdout-guard-head">
+          <span class="holdout-badge">🛡️ R4 HOLDOUT</span>
+          <span id="holdout-guard-title">Cảnh báo kiểm định Out-of-Time Holdout</span>
+          <span class="muted-xs holdout-toggle-hint">(Nhấn để xem chi tiết)</span>
+        </summary>
+        <div class="holdout-guard-list" id="holdout-guard-list"></div>
+      </details>
+    </section>
+
+    <!-- SECTION 4: Unified Forward-Test Log -->
+    <section class="card forward-section" id="section-forward">
+      <div class="forward-head">
+        <div>
+          <span class="mode-tag tag-risk">NHẬT KÝ FORWARD-TEST &amp; QUẢN LÝ VỐN</span>
+          <h2>Ghi Lệnh Thực Tế, Kelly &amp; Stop-Criteria</h2>
+        </div>
+        <div class="forward-head-actions">
+          <span class="risk-badge ok" id="risk-status-badge">AN TOÀN</span>
+          <a class="btn btn-sm btn-secondary" href="/api/forward/export.csv" download>Xuất CSV</a>
+        </div>
+      </div>
+
+      <!-- 1-row quick form -->
+      <form id="forward-trade-form" class="quick-form">
+        <div class="quick-form-row">
+          <div class="field-compact">
+            <label for="in-trade-mode">Mode</label>
+            <select id="in-trade-mode">
+              <option value="P5">Mode P5 (@5:00 Binance)</option>
+              <option value="CT">Mode CT (@3:00 Ngược)</option>
+              <option value="A">Mode A</option>
+              <option value="C">Mode C (4p–3p30)</option>
+              <option value="B">Mode B</option>
+            </select>
+          </div>
+          <div class="field-compact">
+            <label for="in-trade-dir">Hướng</label>
+            <select id="in-trade-dir">
+              <option value="UP">TĂNG</option>
+              <option value="DOWN">GIẢM</option>
+            </select>
+          </div>
+          <div class="field-compact">
+            <label for="in-trade-price-mode">Kiểu nhập tỷ lệ</label>
+            <select id="in-trade-price-mode">
+              <option value="price">Giá Share ($0.01–0.99)</option>
+              <option value="payout">Tỷ lệ ăn (1 ăn X.XX)</option>
+            </select>
+          </div>
+          <div class="field-compact">
+            <label for="in-trade-price" id="lbl-trade-price">Giá Share ($0.01–0.99)</label>
+            <input id="in-trade-price" type="number" min="0.01" max="0.99" step="0.01" placeholder="0.52" required />
+          </div>
+          <div class="field-compact">
+            <label for="in-trade-stake">USDT</label>
+            <input id="in-trade-stake" type="number" min="0.1" step="0.1" placeholder="5.0" required />
+          </div>
+          <div class="field-compact">
+            <label for="in-trade-epoch">Phiên</label>
+            <select id="in-trade-epoch">
+              <option value="current">Phiên hiện tại</option>
+              <option value="prev">Phiên vừa xong</option>
+            </select>
+          </div>
+          <div class="field-compact">
+            <label for="in-trade-note">Ghi chú</label>
+            <input id="in-trade-note" type="text" maxlength="200" placeholder="Tùy chọn..." />
+          </div>
+          <div class="field-compact field-submit">
+            <label class="sr-only" for="btn-submit-trade">Ghi lệnh</label>
+            <button type="submit" class="btn btn-cyan" id="btn-submit-trade">Ghi lệnh</button>
+          </div>
+        </div>
+        <div class="form-hint-row">
+          <span class="muted-xs" id="trade-pmax-hint">P_max hiện tại: --</span>
+          <span class="pmax-warn bold-stop hidden" id="trade-pmax-warn">⛔ BỎ KÈO — TỶ LỆ ĂN KHÔNG ĐỦ BÙ RỦI RO!</span>
+        </div>
+      </form>
+
+      <div class="discipline-bar" id="discipline-summary-bar">
+        <span class="muted-xs">Kỷ luật P_max: Đang chờ dữ liệu lệnh tay...</span>
+      </div>
+
+      <!-- Risk, Kelly & Stop-Criteria Bar -->
+      <div class="risk-stop-grid">
+        <div class="risk-quick-box">
+          <div class="risk-inputs">
+            <div class="field-compact">
+              <label for="input-bankroll">Vốn Bankroll (USDT)</label>
+              <input type="number" step="1" min="1" id="input-bankroll" value="100" />
+            </div>
+            <div class="field-compact">
+              <label for="input-slippage">Slippage (¢)</label>
+              <input type="number" step="0.5" min="0" max="10" id="input-slippage" value="1.0" />
+            </div>
+            <div class="field-compact field-submit">
+              <button type="button" class="btn btn-secondary" id="btn-save-settings">Cập nhật</button>
+            </div>
+          </div>
+          <div class="risk-counters">
+            <span>Thua liên tiếp: <strong id="val-consec-losses">0 / 3</strong></span>
+            <span>DD ngày: <strong id="val-daily-dd">0.0% / 10.0%</strong></span>
+            <span>Kèo phiên: <strong id="val-round-signals">0 / 1</strong></span>
+            <span id="val-kill-note" class="muted-xs">HWM DD: 0.0% / 15.0%</span>
+            <button type="button" class="btn btn-xs btn-danger hidden" id="btn-reset-kill">Mở khóa Kill-Switch</button>
+          </div>
+        </div>
+
+        <div class="stop-criteria-box">
+          <div class="stop-card" id="stop-card-c">
+            <div class="stop-card-head">
+              <strong>MODE C 4p–3p30 (≥30, CI &amp; PnL ≥0)</strong>
+              <span class="fx-chip" id="stop-c-badge">TIẾP TỤC</span>
+            </div>
+            <span class="muted-xs" id="stop-c-detail">0 lệnh • WR --% • PnL $0.00</span>
+          </div>
+          <div class="stop-card" id="stop-card-a">
+            <div class="stop-card-head">
+              <strong>MODE A (≥30, Wilson CI &amp; PnL ≥0)</strong>
+              <span class="fx-chip" id="stop-a-badge">TIẾP TỤC</span>
+            </div>
+            <span class="muted-xs" id="stop-a-detail">0 lệnh • WR --% • PnL $0.00</span>
+          </div>
+          <div class="stop-card" id="stop-card-b">
+            <div class="stop-card-head">
+              <strong>MODE B (≥50, Wilson CI &amp; PnL ≥0)</strong>
+              <span class="fx-chip" id="stop-b-badge">TIẾP TỤC</span>
+            </div>
+            <span class="muted-xs" id="stop-b-detail">0 lệnh • WR --% • PnL $0.00</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Trades Table -->
+      <div class="table-wrap">
+        <table class="trades-table">
+          <thead>
+            <tr>
+              <th>Phiên</th>
+              <th>Mode / Hướng</th>
+              <th>Giá / P_max</th>
+              <th>USDT</th>
+              <th>Kết quả</th>
+              <th>PnL</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="trades-tbody">
+            <tr>
+              <td colspan="7" class="empty-row">Chưa có lệnh forward-test nào được ghi nhận.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  <script src="/static/app.js?v=20261207f"></script>
+</body>
+</html>

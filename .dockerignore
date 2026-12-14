@@ -1,0 +1,14 @@
+.venv/
+vendor/
+__pycache__/
+**/*.pyc
+.pytest_cache/
+data/
+tests/
+research/
+*.log
+**/*.db
+**/*.db-wal
+**/*.db-shm
+.git/
+scripts/cloudflared.exe
