@@ -329,6 +329,7 @@ def create_app(
             "legacy_council_enabled": bool(r.settings.trading_agents.legacy_council_enabled),
             "feed_warning": h.feed_warning,
             "db_ok": h.db_ok,
+            "backfill": r.binance_feed.get_backfill_status() if hasattr(r.binance_feed, "get_backfill_status") else None,
             "cloud_persistence": "POSTGRES" if is_cloud_sync_enabled() else "LOCAL_SQLITE",
             "cloud_sync": get_cloud_sync_status(),
             "ws_clients": h.ws_clients,

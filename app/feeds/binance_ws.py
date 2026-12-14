@@ -32,6 +32,101 @@ def parse_rest_kline(raw: list[Any], is_closed: bool = True) -> KlineBar:
     )
 
 
+def parse_gateio_klines(raw_rows: list[Any], now_ms: int) -> list[KlineBar]:
+    """Parse Gate.io 1m candlesticks ([ts_sec, quote_vol, close, high, low, open, base_vol, ...])."""
+    by_ot: dict[int, KlineBar] = {}
+    for row in raw_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 7:
+            continue
+        ot = int(float(row[0])) * 1000
+        ct = ot + 59_999
+        bv = max(0.0, float(row[6]))
+        by_ot[ot] = KlineBar(
+            open_time_ms=ot,
+            open=float(row[5]),
+            high=float(row[3]),
+            low=float(row[4]),
+            close=float(row[2]),
+            volume=bv,
+            close_time_ms=ct,
+            taker_buy_base_vol=0.5 * bv,
+            is_closed=(ct <= now_ms),
+        )
+    return [by_ot[k] for k in sorted(by_ot.keys())]
+
+
+def parse_okx_klines(raw_rows: list[Any], now_ms: int) -> list[KlineBar]:
+    """Parse OKX 1m candles ([ts_ms, open, high, low, close, vol, ...], newest-first)."""
+    by_ot: dict[int, KlineBar] = {}
+    for row in raw_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        ot = int(row[0])
+        ct = ot + 59_999
+        bv = max(0.0, float(row[5]))
+        by_ot[ot] = KlineBar(
+            open_time_ms=ot,
+            open=float(row[1]),
+            high=float(row[2]),
+            low=float(row[3]),
+            close=float(row[4]),
+            volume=bv,
+            close_time_ms=ct,
+            taker_buy_base_vol=0.5 * bv,
+            is_closed=(ct <= now_ms),
+        )
+    return [by_ot[k] for k in sorted(by_ot.keys())]
+
+
+def parse_mexc_klines(raw_rows: list[Any], now_ms: int) -> list[KlineBar]:
+    """Parse MEXC 1m klines ([open_ms, open, high, low, close, vol, close_ms, quote_vol])."""
+    by_ot: dict[int, KlineBar] = {}
+    for row in raw_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 7:
+            continue
+        ot = int(row[0])
+        ct = int(row[6]) if int(row[6]) > ot else (ot + 59_999)
+        bv = max(0.0, float(row[5]))
+        by_ot[ot] = KlineBar(
+            open_time_ms=ot,
+            open=float(row[1]),
+            high=float(row[2]),
+            low=float(row[3]),
+            close=float(row[4]),
+            volume=bv,
+            close_time_ms=ct,
+            taker_buy_base_vol=0.5 * bv,
+            is_closed=(ct <= now_ms),
+        )
+    return [by_ot[k] for k in sorted(by_ot.keys())]
+
+
+def synthesize_htf_bars(bars_1m: list[KlineBar], step_min: int, maxlen: int = 60) -> list[KlineBar]:
+    """Aggregate 1m KlineBars into 5m/15m KlineBars when direct HTF REST endpoints are unavailable."""
+    tf_ms = step_min * 60_000
+    buckets: dict[int, list[KlineBar]] = {}
+    for b in bars_1m:
+        key = (b.open_time_ms // tf_ms) * tf_ms
+        buckets.setdefault(key, []).append(b)
+    out: list[KlineBar] = []
+    for key in sorted(buckets.keys())[-maxlen:]:
+        grp = buckets[key]
+        out.append(
+            KlineBar(
+                open_time_ms=key,
+                open=grp[0].open,
+                high=max(x.high for x in grp),
+                low=min(x.low for x in grp),
+                close=grp[-1].close,
+                volume=sum(x.volume for x in grp),
+                close_time_ms=key + tf_ms - 1,
+                taker_buy_base_vol=sum(x.taker_buy_base_vol for x in grp),
+                is_closed=all(x.is_closed for x in grp) and len(grp) == step_min,
+            )
+        )
+    return out
+
+
 def compute_obi(bids: list[list[Any]], asks: list[list[Any]], depth: int = 20) -> float:
     """Compute distance-decayed top-N orderbook imbalance in [-1, 1] (w_i = 1/(i+1))."""
     n = max(1, int(depth))
@@ -133,6 +228,26 @@ class BinanceFeed:
         ]
         self._spot_rest_mirrors: list[str] = list(dict.fromkeys(mirrors))
         self._active_spot_rest: str = primary_spot
+        self._backfill_status: dict[str, Any] = {
+            "source": "none",
+            "k1": 0,
+            "k5": 0,
+            "k15": 0,
+            "fut": 0,
+            "idx": 0,
+            "errors": [],
+        }
+
+    def get_backfill_status(self) -> dict[str, Any]:
+        return {
+            "source": self._backfill_status.get("source", "none"),
+            "k1": len(self._klines_1m),
+            "k5": len(self._klines_5m),
+            "k15": len(self._klines_15m),
+            "fut": len(self._fut_klines_1m),
+            "idx": len(self._index_klines_1m),
+            "errors": list(self._backfill_status.get("errors", [])),
+        }
 
     async def start(self) -> None:
         if self._running:
@@ -174,6 +289,7 @@ class BinanceFeed:
         client: httpx.AsyncClient,
         path: str,
         params: dict[str, Any],
+        errors_out: Optional[list[str]] = None,
     ) -> Optional[httpx.Response]:
         """GET Binance Spot REST endpoint with automatic fallback to public market-data mirrors (e.g. HTTP 451)."""
         candidates = [self._active_spot_rest] + [
@@ -184,24 +300,116 @@ class BinanceFeed:
                 resp = await client.get(f"{base}{path}", params=params)
                 if resp.status_code == 200:
                     if base != self._active_spot_rest:
-                        logger.info("Switched Binance Spot REST mirror to %s (fallback OK)", base)
+                        logger.warning("Switched Binance Spot REST mirror to %s (fallback OK)", base)
                         self._active_spot_rest = base
                     return resp
-            except Exception:
+                if errors_out is not None:
+                    errors_out.append(f"{base}:{resp.status_code}")
+            except Exception as exc:
+                if errors_out is not None:
+                    errors_out.append(f"{base}:{type(exc).__name__}")
                 continue
         return None
 
+    def _merge_historical_bars(self, attr: str, hist_bars: list[KlineBar], maxlen: int) -> None:
+        if not hist_bars:
+            return
+        existing = list(getattr(self, attr))
+        merged = list(hist_bars[-maxlen:])
+        setattr(self, attr, merged)
+        for cur in existing:
+            self._upsert_kline(getattr(self, attr), cur, maxlen)
+
+    async def _backfill_via_binance_ws_api(
+        self, limit: int, now_ms: int, errors_out: list[str]
+    ) -> bool:
+        """Tier 2 backfill via Binance WebSocket API v3 (exact Spot OHLCV + taker_buy_base_vol)."""
+        ws_url = "wss://ws-api.binance.com:443/ws-api/v3"
+        try:
+            async with websockets.connect(
+                ws_url, open_timeout=5.0, close_timeout=1.5
+            ) as ws:
+                reqs = [
+                    ("k1", "1m", min(limit, 600), "_klines_1m", limit),
+                    ("k5", "5m", min(limit, 60), "_klines_5m", 60),
+                    ("k15", "15m", min(limit, 60), "_klines_15m", 60),
+                ]
+                for rid, iv, lim, attr, maxlen in reqs:
+                    payload = {
+                        "id": rid,
+                        "method": "klines",
+                        "params": {"symbol": "BNBUSDT", "interval": iv, "limit": lim},
+                    }
+                    await ws.send(json.dumps(payload))
+                    raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                    msg = json.loads(raw)
+                    if msg.get("status") == 200 and isinstance(msg.get("result"), list):
+                        bars = [
+                            parse_rest_kline(r, is_closed=(int(r[6]) <= now_ms))
+                            for r in msg["result"]
+                        ]
+                        self._merge_historical_bars(attr, bars, maxlen)
+                    else:
+                        errors_out.append(f"ws-api:{rid}:{msg.get('status')}")
+            return len(self._klines_1m) >= 60
+        except Exception as exc:
+            errors_out.append(f"ws-api:{type(exc).__name__}")
+            return False
+
+    async def _backfill_via_alt_spot_rest(
+        self, client: httpx.AsyncClient, limit: int, now_ms: int, errors_out: list[str]
+    ) -> Optional[str]:
+        """Tier 3 backfill from global public CEX Spot REST APIs (Gate.io -> OKX -> MEXC)."""
+        attempts = [
+            (
+                "gateio",
+                "https://api.gateio.ws/api/v4/spot/candlesticks",
+                {"currency_pair": "BNB_USDT", "interval": "1m", "limit": min(limit, 600)},
+                lambda payload: parse_gateio_klines(payload if isinstance(payload, list) else [], now_ms),
+            ),
+            (
+                "okx",
+                "https://www.okx.com/api/v5/market/candles",
+                {"instId": "BNB-USDT", "bar": "1m", "limit": 300},
+                lambda payload: parse_okx_klines(payload.get("data", []) if isinstance(payload, dict) else [], now_ms),
+            ),
+            (
+                "mexc",
+                "https://api.mexc.com/api/v3/klines",
+                {"symbol": "BNBUSDT", "interval": "1m", "limit": min(limit, 500)},
+                lambda payload: parse_mexc_klines(payload if isinstance(payload, list) else [], now_ms),
+            ),
+        ]
+        for venue, url, params, parser in attempts:
+            try:
+                resp = await client.get(url, params=params)
+                if resp.status_code != 200:
+                    errors_out.append(f"{venue}:{resp.status_code}")
+                    continue
+                bars = parser(resp.json())
+                if len(bars) >= 60:
+                    self._merge_historical_bars("_klines_1m", bars, limit)
+                    self._merge_historical_bars("_klines_5m", synthesize_htf_bars(self._klines_1m, 5, 60), 60)
+                    self._merge_historical_bars("_klines_15m", synthesize_htf_bars(self._klines_1m, 15, 60), 60)
+                    return venue
+                errors_out.append(f"{venue}:short({len(bars)})")
+            except Exception as exc:
+                errors_out.append(f"{venue}:{type(exc).__name__}")
+        return None
+
     async def backfill(self) -> None:
-        """Fetch trailing 1m/5m/15m klines, spot price, depth, and futures premiumIndex."""
+        """Fetch trailing 1m/5m/15m klines with Binance WS-API & CEX fallbacks + Futures/Index."""
         client = self._client or httpx.AsyncClient(timeout=self.config.http_timeout_sec)
         own_client = self._client is None
+        errors: list[str] = []
+        source = "none"
         try:
             self._last_backfill_attempt_ms = int(time.time() * 1000)
             limit = self.config.kline_backfill_limit
             fut_base = self.config.binance_futures_rest.rstrip("/")
 
             k1_req = self._get_spot_ok(
-                client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "1m", "limit": limit}
+                client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "1m", "limit": limit}, errors_out=errors
             )
             k5_req = self._get_spot_ok(
                 client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "5m", "limit": min(limit, 60)}
@@ -242,39 +450,60 @@ class BinanceFeed:
             )
             now_ms = int(time.time() * 1000)
 
-            for idx, target_attr in enumerate(["_klines_1m", "_klines_5m", "_klines_15m"]):
+            for idx, target_attr, maxlen in [
+                (0, "_klines_1m", limit),
+                (1, "_klines_5m", 60),
+                (2, "_klines_15m", 60),
+            ]:
                 r = resps[idx]
                 if isinstance(r, httpx.Response) and r.status_code == 200:
                     raw_bars = r.json()
-                    bars = []
-                    for i, row in enumerate(raw_bars):
-                        close_ms = int(row[6])
-                        bars.append(parse_rest_kline(row, is_closed=(close_ms <= now_ms)))
-                    setattr(self, target_attr, bars)
-
-            logger.info(
-                "Binance backfill complete via %s: k1=%d, k5=%d, k15=%d",
-                self._active_spot_rest,
-                len(self._klines_1m),
-                len(self._klines_5m),
-                len(self._klines_15m),
-            )
+                    bars = [
+                        parse_rest_kline(row, is_closed=(int(row[6]) <= now_ms))
+                        for row in raw_bars
+                    ]
+                    self._merge_historical_bars(target_attr, bars, maxlen)
+            if len(self._klines_1m) >= 60:
+                source = self._active_spot_rest
+            else:
+                if await self._backfill_via_binance_ws_api(limit, now_ms, errors):
+                    source = "binance_ws_api"
+                else:
+                    alt_venue = await self._backfill_via_alt_spot_rest(client, limit, now_ms, errors)
+                    if alt_venue:
+                        source = alt_venue
 
             fut_k1_resp = resps[6]
             if isinstance(fut_k1_resp, httpx.Response) and fut_k1_resp.status_code == 200:
-                fbars = []
-                for row in fut_k1_resp.json():
-                    close_ms = int(row[6])
-                    fbars.append(parse_rest_kline(row, is_closed=(close_ms <= now_ms)))
-                self._fut_klines_1m = fbars
+                fbars = [
+                    parse_rest_kline(row, is_closed=(int(row[6]) <= now_ms))
+                    for row in fut_k1_resp.json()
+                ]
+                self._merge_historical_bars("_fut_klines_1m", fbars, limit)
+            elif isinstance(fut_k1_resp, httpx.Response):
+                errors.append(f"fapi:{fut_k1_resp.status_code}")
+            elif isinstance(fut_k1_resp, Exception):
+                errors.append(f"fapi:{type(fut_k1_resp).__name__}")
 
             idx_k1_resp = resps[7]
             if isinstance(idx_k1_resp, httpx.Response) and idx_k1_resp.status_code == 200:
-                ibars = []
-                for row in idx_k1_resp.json():
-                    close_ms = int(row[6])
-                    ibars.append(parse_rest_kline(row, is_closed=(close_ms <= now_ms)))
-                self._index_klines_1m = ibars
+                ibars = [
+                    parse_rest_kline(row, is_closed=(int(row[6]) <= now_ms))
+                    for row in idx_k1_resp.json()
+                ]
+                self._merge_historical_bars("_index_klines_1m", ibars, limit)
+
+            self._backfill_status = {
+                "source": source,
+                "k1": len(self._klines_1m),
+                "k5": len(self._klines_5m),
+                "k15": len(self._klines_15m),
+                "fut": len(self._fut_klines_1m),
+                "idx": len(self._index_klines_1m),
+                "errors": errors[:12],
+            }
+            if source != self.config.binance_spot_rest.rstrip("/") or len(self._klines_1m) < 60:
+                logger.warning("Binance backfill status: %s", self._backfill_status)
 
             if self._klines_1m and self._spot_price <= 0:
                 self._spot_price = self._klines_1m[-1].close
@@ -451,15 +680,13 @@ class BinanceFeed:
         if fetch_htf:
             htf_idx = len(reqs)
             reqs.append(
-                self._client.get(
-                    f"{spot_base}/api/v3/klines",
-                    params={"symbol": "BNBUSDT", "interval": "5m", "limit": 2},
+                self._get_spot_ok(
+                    self._client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "5m", "limit": 2}
                 )
             )
             reqs.append(
-                self._client.get(
-                    f"{spot_base}/api/v3/klines",
-                    params={"symbol": "BNBUSDT", "interval": "15m", "limit": 2},
+                self._get_spot_ok(
+                    self._client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "15m", "limit": 2}
                 )
             )
 

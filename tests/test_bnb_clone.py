@@ -662,6 +662,87 @@ def test_240_never_falls_back_to_ai_deadline_when_early_invalid(tmp_path: Path) 
     assert res_dead["dir"] is None
 
 
+def test_backfill_parsers_and_pre_alert_math_no_nameerror(tmp_path: Path) -> None:
+    from app.feeds.binance_ws import (
+        parse_gateio_klines,
+        parse_mexc_klines,
+        parse_okx_klines,
+        synthesize_htf_bars,
+    )
+
+    now_ms = 1_794_808_920_000
+    t0_s = (now_ms // 1000) - 600
+    gate_rows = [
+        [str(t0_s + i * 60), "1000.0", str(445.0 + i * 0.1), str(445.2 + i * 0.1), str(444.9 + i * 0.1), str(445.0 + i * 0.05), "25.0", "true"]
+        for i in range(10)
+    ]
+    g_bars = parse_gateio_klines(gate_rows, now_ms=now_ms)
+    assert len(g_bars) == 10
+    assert g_bars[0].open_time_ms < g_bars[-1].open_time_ms
+    assert len(synthesize_htf_bars(g_bars, 5)) >= 2
+
+    okx_rows = [
+        [str((t0_s + i * 60) * 1000), "445.0", "445.3", "444.8", "445.2", "30.0"]
+        for i in range(9, -1, -1)
+    ]
+    o_bars = parse_okx_klines(okx_rows, now_ms=now_ms)
+    assert len(o_bars) == 10
+    assert o_bars[0].open_time_ms < o_bars[-1].open_time_ms
+
+    mexc_rows = [
+        [(t0_s + i * 60) * 1000, "445.0", "445.3", "444.8", "445.2", "30.0", (t0_s + i * 60) * 1000 + 59_999, "13350.0"]
+        for i in range(10)
+    ]
+    m_bars = parse_mexc_klines(mexc_rows, now_ms=now_ms)
+    assert len(m_bars) == 10
+
+    # Regression for NameError: name 'math' is not defined in LiveRunner pre-alert @4:00
+    epoch = 1_794_808_800
+    pre_ms = epoch * 1000 + 55_000  # tau = 245.0s inside [240.5, 250.0]
+    bars = _make_bnb_early_bars(epoch, first_bar_delta=0.45, first_bar_tbr=0.85)
+    snap = BinanceSnapshot(
+        ts_ms=pre_ms,
+        spot_price=bars[-1].close,
+        futures_mark=bars[-1].close + 0.04,
+        binance_index=bars[-1].close,
+        klines_1m=bars,
+        last_update_ms=pre_ms,
+    )
+
+    class _MockFeed:
+        def get_snapshot(self, now_ms: int | None = None) -> BinanceSnapshot:
+            return snap
+
+        def get_backfill_status(self) -> dict[str, object]:
+            return {"source": "mock", "k1": len(bars), "k5": 0, "k15": 0, "fut": 0, "idx": 0, "errors": []}
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+    cfg = Settings(db_path=tmp_path / "pre_alert.db")
+    runner = LiveRunner(
+        settings=cfg,
+        binance_feed=_MockFeed(),
+        poly_feed=_StubPolyFeed(PolymarketSnapshot(epoch=epoch, slug=f"bnb-updown-5m-{epoch}", status="UNAVAILABLE")),
+        db=DatabaseRepository(cfg.db_path),
+        enable_live_feeds=False,
+        now_fn=lambda: pre_ms,
+    )
+
+    async def _run_pre_tick() -> None:
+        await runner.db.initialize()
+        try:
+            payload = await runner.recompute_now(broadcast=False)
+            assert payload.strike_state.tau_sec == pytest.approx(245.0)
+        finally:
+            await runner.db.close()
+
+    asyncio.run(_run_pre_tick())
+
+
 def test_bnb_loaded_weights_and_strict_causality() -> None:
     from app.quant.binance_patterns import _d5_predict_from_features
     from app.quant.early_4m30 import evaluate_early_4m30
