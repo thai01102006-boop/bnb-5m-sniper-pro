@@ -525,8 +525,8 @@ class LiveRunner:
 
         active_hold: Optional[dict[str, Any]] = None
         windows = (
-            ("240", "@4p–3p30", 240.0, 210.0, 212.5, 0.70),
-            ("180", "@3:00", 180.0, 165.0, 167.0, 0.75),
+            ("240", "@4p–3p30", 240.0, 210.0, 212.5, 0.66),
+            ("180", "@3:00", 180.0, 165.0, 167.0, 0.72),
             ("60", "@1:00", 60.0, 45.0, 47.0, 0.75),
         )
         for key, win_label, tau_hi, tau_lo, deadline_sec, conf_thresh in windows:
@@ -1093,20 +1093,22 @@ class LiveRunner:
                 ai_lock_status = "LOCKED"
                 if p240_dir in ("UP", "DOWN") and m240 not in skip_modes:
                     ai_active_window, lk_dir, lk_pup, lk_meta = "@4p–3p30", p240_dir, current_pred.get("p_up_240"), lock_meta_240
-                    min_pay_txt = "1 ăn ≥ 0.32 (P_max $0.76)"
                 elif p180_dir in ("UP", "DOWN") and m180 not in skip_modes:
                     ai_active_window, lk_dir, lk_pup, lk_meta = "@3:00", p180_dir, current_pred.get("p_up_180"), lock_meta_180
-                    min_pay_txt = "1 ăn ≥ 0.35 (P_max $0.74)"
                 else:
                     ai_active_window, lk_dir, lk_pup, lk_meta = "@1:00", p60_dir, current_pred.get("p_up_60"), lock_meta_60
-                    min_pay_txt = ""
                 lk_prob = (float(lk_pup) if lk_dir == "UP" else (1.0 - float(lk_pup))) if lk_pup is not None else p_ai_dir
                 lk_dir_vi = "TĂNG" if lk_dir == "UP" else "GIẢM"
                 ai_intervention_reason_vi = str((lk_meta or {}).get("intervention_reason_vi") or "")
                 if lk_meta and lk_meta.get("mode") == "AI_COUNTER_TREND":
                     ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • 🔄 AI Ngược Xu Thế"
-                elif min_pay_txt:
-                    ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • 🎯 CHỈ VÀO NẾU {min_pay_txt}"
+                elif ai_active_window == "@4p–3p30":
+                    if lk_prob >= 0.85 or (lk_meta and lk_meta.get("thin_margin_warning")):
+                        ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • ⚡ Đã chạy khá xa — chỉ vào nếu còn ≥ 1.15x"
+                    else:
+                        ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • 🎯 Vào sớm khi Binance trả ≥ 1.20x (0% phí)"
+                elif ai_active_window == "@3:00":
+                    ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} ({lk_prob * 100:.1f}%) • 🎯 Chỉ vào nếu Binance còn trả ≥ 1.20x"
                 else:
                     ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} • ✅ AI Đã Chốt ({lk_prob * 100:.1f}%)"
                 ai_status_detail_vi = f"AI hiện tại: {ai_dir_vi} ({p_ai_dir * 100:.1f}%) • {ta_note} • {mu_vs_z_note}."
@@ -1133,10 +1135,10 @@ class LiveRunner:
                 tau_now = float(strike_state.tau_sec)
                 if pre_open_signal.active:
                     ai_status_headline_vi = pre_open_signal.headline_vi
-                elif 240.5 <= tau_now <= 250.0 and p_ai_dir >= 0.66:
+                elif 240.5 <= tau_now <= 250.0 and p_ai_dir >= 0.62:
                     sec_pre = max(1, int(math.ceil(tau_now - 240.0)))
                     ai_status_headline_vi = (
-                        f"⏳ CÒN {sec_pre}s TỚI @4:00 — CHUẨN BỊ {ai_dir_vi} ({p_ai_dir * 100:.0f}%) • Kê sẵn Binance (chỉ vào nếu 1 ăn ≥ 0.32)"
+                        f"⏳ CÒN {sec_pre}s TỚI @4:00 — CHUẨN BỊ {ai_dir_vi} ({p_ai_dir * 100:.0f}%) • Kê sẵn Binance (chỉ vào nếu còn ≥ 1.20x)"
                     )
                 elif post_round_signal.auto_signal_eligible and post_round_signal.action != "WAIT":
                     ai_intervention_reason_vi = post_round_signal.explanation_vi

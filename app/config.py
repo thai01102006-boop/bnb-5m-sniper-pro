@@ -242,8 +242,8 @@ class RiskConfig(BaseModel):
 
 
 class FeeConfig(BaseModel):
-    fee_rate: float = 0.05
-    default_slippage: float = 0.01
+    fee_rate: float = 0.0
+    default_slippage: float = 0.0
 
 
 class FeedConfig(BaseModel):

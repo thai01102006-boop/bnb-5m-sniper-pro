@@ -362,13 +362,13 @@ def test_bnb_70pct_gate_qualified_and_thin_margin_warning(tmp_path: Path) -> Non
         spot_price=strike + 0.14,
         settlement_venue="BINANCE_SPOT",
     )
-    if res_mid.confidence_4m30 < 0.70:
+    if res_mid.confidence_4m30 < 0.66:
         assert res_mid.lock_verdict == "DELAY_VETO"
         assert res_mid.should_lock is False
 
-    # DB enrichment: < 0.70 on @4p-3p30 -> CHOP_SKIP, >= 0.70 -> QUALIFIED
+    # DB enrichment: < 0.66 on @4p-3p30 -> CHOP_SKIP, >= 0.66 -> QUALIFIED
     low_row = _enrich_prediction_row(
-        {"epoch": epoch, "pred_dir_240": "UP", "p_up_240": 0.67, "outcome": "UP", "correct_240": 1}
+        {"epoch": epoch, "pred_dir_240": "UP", "p_up_240": 0.64, "outcome": "UP", "correct_240": 1}
     )
     assert low_row["primary_quality_tag"] == "CHOP_SKIP"
     assert low_row["primary_qualified"] is False
@@ -379,7 +379,7 @@ def test_bnb_70pct_gate_qualified_and_thin_margin_warning(tmp_path: Path) -> Non
     assert ok_row["primary_quality_tag"] == "QUALIFIED"
     assert ok_row["primary_qualified"] is True
 
-    # Pipeline >= 85% thin_margin_warning on @4p-3p30
+    # Pipeline >= 92% runaway on @4p-3p30 -> OVERPRICED_SKIP
     from app.engine.signal_pipeline import SignalPipeline
     from app.agents.gemini_external_intel import GeminiExternalIntelService
     from app.agents.trading_agents_bridge import TradingAgentsBridge
@@ -404,8 +404,8 @@ def test_bnb_70pct_gate_qualified_and_thin_margin_warning(tmp_path: Path) -> Non
     )
     fv = FeatureExtractor().compute(binance=snap, strike=bars_strong[-1].open, now_sec=now_ms / 1000.0)
     probs_hi = ProbEstimate(
-        p_phys_up=0.90, p_cal_up=0.92, p_cal_down=0.08, confidence_band=(0.86, 0.96),
-        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.35, vol_scale=0.85,
+        p_phys_up=0.94, p_cal_up=0.95, p_cal_down=0.05, confidence_band=(0.90, 0.99),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.45, vol_scale=0.80,
         ai_dir="UP", chart_dir="UP", counter_chart=False,
     )
     e4_hi = evaluate_early_4m30(
@@ -415,7 +415,7 @@ def test_bnb_70pct_gate_qualified_and_thin_margin_warning(tmp_path: Path) -> Non
     )
     lock_res = pipe.evaluate_ai_window_lock(
         epoch=epoch, key="240", tau_sec=212.0, tau_hi=240.0, tau_lo=210.0, deadline_sec=212.5,
-        conf_thresh=0.70, fv=fv, probs=probs_hi, early_4m30=e4_hi, binance=snap,
+        conf_thresh=0.66, fv=fv, probs=probs_hi, early_4m30=e4_hi, binance=snap,
     )
     assert lock_res["should_lock"] is False
     assert lock_res["terminal_skip"] is True
@@ -470,14 +470,14 @@ def test_two_stage_no_forced_deadline_and_stage2_fallback(tmp_path: Path) -> Non
     )
     res_240 = pipe.evaluate_ai_window_lock(
         epoch=epoch, key="240", tau_sec=212.0, tau_hi=240.0, tau_lo=210.0, deadline_sec=212.5,
-        conf_thresh=0.70, fv=fv, probs=probs, early_4m30=e4_veto, binance=snap,
+        conf_thresh=0.66, fv=fv, probs=probs, early_4m30=e4_veto, binance=snap,
     )
     assert res_240["should_lock"] is False
     assert res_240["terminal_skip"] is True
     assert res_240["mode"] == "ABSTAIN_SKIP"
     assert res_240["dir"] is None
 
-    # Stage 2 (@3:00) clean fallback: conf=0.78, dist=$0.30 >= $0.18, |z|=0.85 >= 0.55 -> confirms
+    # Stage 2 (@3:00) clean fallback: conf=0.78, dist=$0.30 >= $0.10, |z|=0.85 >= 0.45 -> confirms
     fv_180 = fv.model_copy(update={"spot_price": strike + 0.30, "z_dist": 0.85, "market_regime": "normal"})
     probs_180 = ProbEstimate(
         p_phys_up=0.77, p_cal_up=0.78, p_cal_down=0.22, confidence_band=(0.72, 0.84),
@@ -486,11 +486,11 @@ def test_two_stage_no_forced_deadline_and_stage2_fallback(tmp_path: Path) -> Non
     )
     res_180 = pipe.evaluate_ai_window_lock(
         epoch=epoch, key="180", tau_sec=175.0, tau_hi=180.0, tau_lo=165.0, deadline_sec=167.0,
-        conf_thresh=0.75, fv=fv_180, probs=probs_180, binance=snap,
+        conf_thresh=0.72, fv=fv_180, probs=probs_180, binance=snap,
     )
     assert res_180["should_lock"] is True
     assert res_180["dir"] == "UP"
-    assert res_180["min_payout_ratio"] == pytest.approx(0.35)
+    assert res_180["min_payout_ratio"] == pytest.approx(0.20)
 
     # DB grading shifts primary to @3:00 when Stage 1 is ABSTAIN_SKIP
     row_fb = _enrich_prediction_row(
@@ -518,18 +518,18 @@ def test_overpriced_gate_and_low_vol_chop_prob_cap(tmp_path: Path) -> None:
     _, pipe = _make_pipeline(tmp_path)
     epoch = 1_794_808_800
     now_ms = epoch * 1000 + 68_000  # tau = 232.0
-    # TIGHT_USD_DISTANCE (< $0.15) must trigger DELAY_VETO even with strong directional bar
-    bars_tight = _make_bnb_early_bars(epoch, first_bar_delta=0.10, first_bar_tbr=0.85)
+    # TIGHT_USD_DISTANCE (< $0.08 on BNB) must trigger DELAY_VETO even with strong directional bar
+    bars_tight = _make_bnb_early_bars(epoch, first_bar_delta=0.05, first_bar_tbr=0.85)
     strike = bars_tight[-1].open
     e4_tight = evaluate_early_4m30(
         bars_1m=bars_tight, now_ms=now_ms, tau_sec=232.0,
-        active_strike=strike, spot_price=strike + 0.10,
+        active_strike=strike, spot_price=strike + 0.05,
         settlement_venue="BINANCE_SPOT",
     )
     assert e4_tight.lock_verdict == "DELAY_VETO"
     assert "TIGHT_USD_DISTANCE" in e4_tight.diagnostics.failure_flags
 
-    # low_vol_chop regime clamps fake 99.5% probability to <= 0.92 (conf <= 0.92) and overpriced gate blocks > 82%
+    # low_vol_chop regime clamps fake 99.5% probability to <= 0.94 and overpriced gate blocks > 92%
     bars_strong = _make_bnb_early_bars(epoch, first_bar_delta=0.65, first_bar_tbr=0.90)
     snap = BinanceSnapshot(
         ts_ms=now_ms,
@@ -548,13 +548,32 @@ def test_overpriced_gate_and_low_vol_chop_prob_cap(tmp_path: Path) -> None:
     )
     res_chop = pipe.evaluate_ai_window_lock(
         epoch=epoch, key="180", tau_sec=166.0, tau_hi=180.0, tau_lo=165.0, deadline_sec=167.0,
-        conf_thresh=0.75, fv=fv_chop, probs=probs_fake, binance=snap,
+        conf_thresh=0.72, fv=fv_chop, probs=probs_fake, binance=snap,
     )
     assert res_chop["should_lock"] is False
     assert res_chop["terminal_skip"] is True
-    assert res_chop["p_up"] >= 0.08
-    assert res_chop["conf"] <= 0.92
+    assert res_chop["p_up"] >= 0.06
+    assert res_chop["conf"] <= 0.94
     assert res_chop["mode"] == "OVERPRICED_SKIP"
+
+    # Regression for Polymarket $0.99 empty-book bug: on BINANCE_SPOT, poly ask=0.99 must NOT trigger OVERPRICED_SKIP
+    poly_empty = PolymarketSnapshot(
+        epoch=epoch, slug=f"bnb-updown-5m-{epoch}", status="ACTIVE",
+        up_best_bid=0.01, up_best_ask=0.99, down_best_bid=0.01, down_best_ask=0.99,
+    )
+    fv_norm = fv_chop.model_copy(update={"spot_price": strike + 0.35, "z_dist": 0.90, "market_regime": "normal"})
+    probs_good = ProbEstimate(
+        p_phys_up=0.75, p_cal_up=0.76, p_cal_down=0.24, confidence_band=(0.70, 0.82),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.20, vol_scale=0.90,
+        ai_dir="UP", chart_dir="UP", counter_chart=False,
+    )
+    res_spot_ok = pipe.evaluate_ai_window_lock(
+        epoch=epoch, key="180", tau_sec=175.0, tau_hi=180.0, tau_lo=165.0, deadline_sec=167.0,
+        conf_thresh=0.72, fv=fv_norm, probs=probs_good, poly=poly_empty, binance=snap,
+    )
+    assert res_spot_ok["should_lock"] is True
+    assert res_spot_ok["dir"] == "UP"
+    assert res_spot_ok["mode"] == "AI_CONFIRMED"
 
 
 def test_db_lock_mode_migration_and_abstain_grading(tmp_path: Path) -> None:

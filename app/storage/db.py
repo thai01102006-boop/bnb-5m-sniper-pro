@@ -333,7 +333,7 @@ def _enrich_prediction_row(row: dict[str, Any]) -> dict[str, Any]:
 
     if m240 in skip_modes or m180 in skip_modes:
         if primary_source in ("SIGNAL", "240", "180"):
-            min_q_conf = 0.70 if primary_source == "240" else (0.75 if primary_source == "180" else 0.58)
+            min_q_conf = 0.66 if primary_source == "240" else (0.72 if primary_source == "180" else 0.58)
             quality_tag = "CHOP_SKIP" if (primary_conf is not None and primary_conf < min_q_conf) else "QUALIFIED"
         else:
             quality_tag = "OVERPRICED_SKIP" if (m240 == "OVERPRICED_SKIP" or m180 == "OVERPRICED_SKIP") else "ABSTAIN_SKIP"
@@ -341,9 +341,9 @@ def _enrich_prediction_row(row: dict[str, Any]) -> dict[str, Any]:
         quality_tag = "LATE_RESTART_60"
     elif primary_source == "240" and m240 is None and out.get("tau_240") is not None and float(out["tau_240"]) <= 212.5:
         quality_tag = "DEADLINE_SKIP"
-    elif primary_source == "240" and primary_conf is not None and primary_conf < 0.70:
+    elif primary_source == "240" and primary_conf is not None and primary_conf < 0.66:
         quality_tag = "CHOP_SKIP"
-    elif primary_source == "180" and primary_conf is not None and primary_conf < 0.75:
+    elif primary_source == "180" and primary_conf is not None and primary_conf < 0.72:
         quality_tag = "CHOP_SKIP"
     elif primary_dir in ("UP", "DOWN"):
         quality_tag = "QUALIFIED"

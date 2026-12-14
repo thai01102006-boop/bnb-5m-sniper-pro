@@ -316,7 +316,7 @@ export function renderForwardSummary(data) {
         const cls = prim.correct === 1 ? "win" : (prim.correct === 0 ? "loss" : "");
         const star = r.had_signal ? "★" : "";
         const qTag = r.primary_quality_tag === "CHOP_SKIP"
-          ? " (~<70%)"
+          ? " (~<66%)"
           : (r.primary_quality_tag === "LATE_RESTART_60" ? " (@1p)" : "");
         const tip = `${fmtTimeRange(r.epoch)} | Chốt ${prim.sourceLabel || "--"}: ${prim.dir || "--"}${qTag ? ` [${r.primary_quality_tag}]` : ""} | @4p30: ${r.pred_dir_240 || "-"} • @3p: ${r.pred_dir_180 || "-"} • @1p: ${r.pred_dir_60 || "-"} -> KQ: ${r.outcome}`;
         return `<span class="round-dot ${cls}" title="${escapeHtml(tip)}">${escapeHtml(fmtTimeRange(r.epoch).slice(0, 5))} ${mark}${escapeHtml(qTag)}${star}</span>`;
@@ -362,7 +362,7 @@ export function renderForwardSummary(data) {
           const prim = primaryResultOf(r);
           const kqBadge = r.outcome === "UP" ? '<span class="pnl-pos">🟢 TĂNG</span>' : '<span class="pnl-neg">🔴 GIẢM</span>';
           const qSuffix = r.primary_quality_tag === "CHOP_SKIP"
-            ? " • CHOP <70%"
+            ? " • CHOP <66%"
             : (r.primary_quality_tag === "LATE_RESTART_60"
               ? " • BẬT LẠI @1p"
               : (r.primary_quality_tag === "DEADLINE_SKIP" ? " • ÉP DEADLINE (cũ)" : ""));
@@ -396,7 +396,7 @@ export function renderForwardSummary(data) {
   const aPrim12 = fmtAccCell(data.accuracy_primary?.last_12);
   const aQual = data.accuracy_qualified?.all;
   const qualPart = aQual && Number(aQual.n || 0) > 0
-    ? ` • Chốt chuẩn (≥70%/≥75%): ${aQual.correct}/${aQual.n} (${(Number(aQual.acc || 0) * 100).toFixed(1)}%)`
+    ? ` • Chốt chuẩn (≥66%/≥72%): ${aQual.correct}/${aQual.n} (${(Number(aQual.acc || 0) * 100).toFixed(1)}%)`
     : "";
   $("acc-240-main").textContent = a240.main;
   $("acc-240-ci").textContent = `${a240.ci}${qualPart} • 12 gần: ${aPrim12.main}`;

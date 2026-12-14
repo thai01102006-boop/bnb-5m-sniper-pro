@@ -1089,11 +1089,11 @@ def evaluate_early_4m30(
     failure_flags: list[str] = []
     if abs(z_dist) < 0.25:
         failure_flags.append("CHOP_NEAR_STRIKE")
-    if strike_dist_usd < 0.15:
+    if strike_dist_usd < 0.08:
         failure_flags.append("TIGHT_USD_DISTANCE")
-    if opp_wick_ratio >= 0.35:
+    if opp_wick_ratio >= 0.38:
         failure_flags.append("BLOWOFF_WICK_1M")
-    if ntvi_align <= -0.25:
+    if ntvi_align <= -0.30:
         failure_flags.append("NTVI_DIVERGENCE")
     if check_poly_gap and strike_gap_usd > strike_gap_max_usd:
         failure_flags.append("STRIKE_BASIS_GAP_HIGH")
@@ -1117,7 +1117,7 @@ def evaluate_early_4m30(
     cont_struct = (
         in_window
         and first_bar_closed
-        and cont_prob >= 0.70
+        and cont_prob >= 0.66
         and (z_dist * cont_sign) >= 0.25
         and cont_clv >= 0.20
         and cont_wick_opp <= 0.28
@@ -1315,27 +1315,25 @@ def evaluate_early_4m30(
         veto_reasons_vi.append("Nến 1 phút đầu phiên chưa đóng hoàn chỉnh.")
         lock_reason_vi = "Chờ đóng nến 1 phút đầu phiên để xác nhận."
     else:
-        if conf_4m30 < 0.70:
-            veto_reasons_vi.append(f"Độ tin cậy {conf_4m30*100:.1f}% < 70% (vùng nhiễu).")
+        if conf_4m30 < 0.66:
+            veto_reasons_vi.append(f"Độ tin cậy {conf_4m30*100:.1f}% < 66% (vùng nhiễu).")
         if abs(z_dist) < 0.25:
             veto_reasons_vi.append(f"Chop sát Strike (|z|={abs(z_dist):.2f}σ < 0.25σ).")
-        if strike_dist_usd < 0.15:
-            veto_reasons_vi.append(f"Khoảng cách tới Strike quá sát (${strike_dist_usd:.2f} < $0.15).")
-        is_low_vol_chop = (sigma_1m * 10_000.0 < 4.5) or (
-            feat is not None and getattr(feat, "market_regime", "normal") == "low_vol_chop"
-        )
-        if is_low_vol_chop and abs(z_dist) < 0.75:
+        if strike_dist_usd < 0.08:
+            veto_reasons_vi.append(f"Khoảng cách tới Strike quá sát (${strike_dist_usd:.2f} < $0.08).")
+        is_dead_flat_chop = (sigma_1m * 10_000.0 < 3.5) and abs(z_dist) < 0.50
+        if is_dead_flat_chop:
             veto_reasons_vi.append(
-                f"Thị trường biên hẹp low_vol_chop (σ={sigma_1m*10000:.1f}bps, |z|={abs(z_dist):.2f}σ < 0.75σ)."
+                f"Thị trường đi ngang siêu hẹp (σ={sigma_1m*10000:.1f}bps, |z|={abs(z_dist):.2f}σ < 0.50σ)."
             )
         if probs is not None and probs.ai_dir in ("UP", "DOWN") and probs.ai_dir != direction_4m30:
             veto_reasons_vi.append(
                 f"Xung đột hướng giữa Early-4m30 ({direction_4m30}) và ProbabilityModel ({probs.ai_dir})."
             )
-        if opp_wick_ratio >= 0.35:
-            veto_reasons_vi.append(f"Râu xả ngược phút 1 lớn ({opp_wick_ratio*100:.0f}% >= 35%).")
-        if ntvi_align <= -0.25:
-            veto_reasons_vi.append(f"Phân kỳ dòng tiền Taker NTVI ({ntvi_align:+.2f} <= -0.25).")
+        if opp_wick_ratio >= 0.38:
+            veto_reasons_vi.append(f"Râu xả ngược phút 1 lớn ({opp_wick_ratio*100:.0f}% >= 38%).")
+        if ntvi_align <= -0.30:
+            veto_reasons_vi.append(f"Phân kỳ dòng tiền Taker NTVI ({ntvi_align:+.2f} <= -0.30).")
         if check_poly_gap and strike_gap_usd > strike_gap_max_usd and conf_4m30 < 0.75:
             veto_reasons_vi.append(f"Lệch Strike Binance-Polymarket lớn (${strike_gap_usd:.2f} > ${strike_gap_max_usd:.2f}).")
         if subminute_flip_count >= 2 and abs(z_dist) < 1.5:

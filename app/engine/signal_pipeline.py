@@ -280,7 +280,13 @@ class SignalPipeline:
             self.ai_window_state[wkey] = st
         st["n_ticks"] += 1
         is_chop_regime = getattr(fv, "market_regime", "normal") == "low_vol_chop"
-        p_lo, p_hi = (0.08, 0.92) if is_chop_regime else (0.005, 0.995)
+        p_lo, p_hi = (0.06, 0.94) if is_chop_regime else (0.005, 0.995)
+        venue_global = getattr(
+            self.settings.feeds,
+            "settlement_venue",
+            getattr(self.settings, "settlement_venue", "BINANCE_SPOT"),
+        )
+        check_poly_venue = (venue_global == "POLYMARKET")
 
         def _clamp_p(val: float) -> float:
             return max(p_lo, min(p_hi, float(val)))
@@ -410,11 +416,11 @@ class SignalPipeline:
             ta_delay_e = trading_agents is not None and ta_intervention == "DELAY_VETO"
             e_conf = p_eff_e if e_dir == "UP" else (1.0 - p_eff_e)
             poly_ask_e: Optional[float] = None
-            if poly is not None and getattr(poly, "status", None) == "ACTIVE":
+            if check_poly_basis and poly is not None and getattr(poly, "status", None) == "ACTIVE":
                 raw_ask = poly.up_best_ask if e_dir == "UP" else poly.down_best_ask
                 if raw_ask is not None and 0.0 < float(raw_ask) < 1.0:
                     poly_ask_e = float(raw_ask)
-            overpriced_240 = bool((e_conf > 0.82) or (poly_ask_e is not None and poly_ask_e > 0.76))
+            overpriced_240 = bool((e_conf > 0.92) or (check_poly_basis and poly_ask_e is not None and poly_ask_e > 0.76))
 
             if tau_sec > deadline_sec:
                 if early_basis_veto:
@@ -427,13 +433,13 @@ class SignalPipeline:
                     early_4m30.should_lock
                     and early_verdict == "CONFIRM"
                     and e_dir in ("UP", "DOWN")
-                    and e_conf >= 0.70
+                    and e_conf >= 0.66
                     and not ta_oppose_e
                     and not ta_delay_e
                 ):
                     if overpriced_240:
                         st["sustain_dir"], st["sustain_start_tau"], st["sustain_ticks"] = None, None, 0
-                        msg_exp = f"Quá đắt / ăn mỏng ({e_conf * 100:.0f}%, cần 1 ăn ≥ 0.32) — chờ hồi giá hoặc bỏ kèo"
+                        msg_exp = f"Quá rõ ({e_conf * 100:.0f}% > 92%, Binance có thể khóa lệnh hoặc chỉ trả ~1.01x) — Bỏ kèo"
                         return {
                             "should_lock": False,
                             "dir": e_dir,
@@ -451,7 +457,7 @@ class SignalPipeline:
                     else:
                         st["sustain_ticks"] = int(st.get("sustain_ticks", 0)) + 1
                     sustain_elapsed = float(st["sustain_start_tau"]) - float(tau_sec)
-                    if (tau_sec > 234.0 or st["n_ticks"] > 1) and sustain_elapsed < 4.0:
+                    if (tau_sec > 236.0 or st["n_ticks"] > 1) and sustain_elapsed < 2.0:
                         return {
                             "should_lock": False,
                             "dir": e_dir,
@@ -459,10 +465,10 @@ class SignalPipeline:
                             "mode": "HOLDING",
                             "conf": round(e_conf, 4),
                             "rem_sec": round(max(0.0, tau_sec - tau_lo), 1),
-                            "hold_reason_vi": f"Đang giữ hướng {e_dir} ({sustain_elapsed:.0f}s/4s — chốt sớm giữ tỷ lệ ăn)",
+                            "hold_reason_vi": f"Đang giữ hướng {e_dir} ({sustain_elapsed:.0f}s/2s — chốt sớm giữ tỷ lệ ăn)",
                             "early_verdict": early_verdict,
                             "intervention_action": "NEUTRAL",
-                            "intervention_reason_vi": f"@4p–3p30s chờ bền hướng 4s ({sustain_elapsed:.0f}s): {early_4m30.lock_reason_vi}",
+                            "intervention_reason_vi": f"@4p–3p30s chờ bền hướng 2s ({sustain_elapsed:.0f}s): {early_4m30.lock_reason_vi}",
                         }
                     ta_conf_e = bool(
                         trading_agents is not None
@@ -476,20 +482,20 @@ class SignalPipeline:
                         "mode": "AI_4M30_CONFIRMED",
                         "conf": round(e_conf, 4),
                         "low_conviction": False,
-                        "high_conviction": bool(ta_conf_e and e_conf >= 0.74),
-                        "thin_margin_warning": False,
-                        "min_payout_ratio": 0.32,
-                        "p_max_entry": 0.76,
+                        "high_conviction": bool(ta_conf_e and e_conf >= 0.72),
+                        "thin_margin_warning": bool(e_conf >= 0.85),
+                        "min_payout_ratio": 0.20,
+                        "p_max_entry": 0.83,
                         "early_verdict": early_verdict,
                         "intervention_action": "CONFIRM",
-                        "intervention_reason_vi": f"@4p–3p30s Anti-Whipsaw CONFIRM (cần 1 ăn ≥ 0.32): {early_4m30.lock_reason_vi}",
+                        "intervention_reason_vi": f"@4p–3p30s Anti-Whipsaw CONFIRM (vào khi ≥ 1.20x): {early_4m30.lock_reason_vi}",
                     }
                 else:
                     st["sustain_dir"], st["sustain_start_tau"], st["sustain_ticks"] = None, None, 0
                     if ta_oppose_e or ta_delay_e:
                         reason_e = f"Macro/Veto phản đối khóa @4p–3p30s ({ta_reason})"
-                    elif e_conf < 0.70 and early_verdict == "CONFIRM":
-                        reason_e = f"Xác suất hỗn hợp {e_conf * 100:.1f}% < 70% (vùng nhiễu — đứng ngoài / chờ @3:00)"
+                    elif e_conf < 0.66 and early_verdict == "CONFIRM":
+                        reason_e = f"Xác suất hỗn hợp {e_conf * 100:.1f}% < 66% (vùng nhiễu — đứng ngoài / chờ @3:00)"
                     else:
                         reason_e = f"@4p–3p30s {early_verdict}: {early_4m30.lock_reason_vi}"
                 cand_e: Literal["UP", "DOWN"] = "UP" if p_now >= 0.5 else "DOWN"
@@ -508,7 +514,7 @@ class SignalPipeline:
 
             skip_mode = "OVERPRICED_SKIP" if overpriced_240 else "ABSTAIN_SKIP"
             skip_reason = (
-                f"⛔ Bỏ @4p–3p30: quá đắt / ăn mỏng ({e_conf * 100:.0f}%, dưới chuẩn 1 ăn ≥ 0.32)."
+                f"⛔ Bỏ @4p–3p30: quá rõ ({e_conf * 100:.0f}% > 92%, Binance khóa lệnh hoặc chỉ trả ~1.01x)."
                 if overpriced_240
                 else f"⏸ Bỏ @4p–3p30: không đạt chuẩn Anti-Whipsaw ({early_verdict or 'CHOP'}) — chờ @3:00."
             )
@@ -563,25 +569,25 @@ class SignalPipeline:
                 key == "180"
                 and not ct_confirmed
                 and (
-                    (strike_dist_180 < 0.18)
-                    or (abs(float(fv.z_dist)) < 0.55)
-                    or (is_chop_regime and abs(float(fv.z_dist)) < 0.85)
+                    (strike_dist_180 < 0.10)
+                    or (abs(float(fv.z_dist)) < 0.45)
+                    or (is_chop_regime and abs(float(fv.z_dist)) < 0.65)
                 )
             )
             poly_ask_180: Optional[float] = None
-            if key == "180" and poly is not None and getattr(poly, "status", None) == "ACTIVE":
+            if check_poly_venue and key == "180" and poly is not None and getattr(poly, "status", None) == "ACTIVE":
                 raw_ask_180 = poly.up_best_ask if cand_dir == "UP" else poly.down_best_ask
                 if raw_ask_180 is not None and 0.0 < float(raw_ask_180) < 1.0:
                     poly_ask_180 = float(raw_ask_180)
             overpriced_180 = bool(
                 key == "180"
                 and not ct_confirmed
-                and ((cand_conf > 0.82) or (poly_ask_180 is not None and poly_ask_180 > 0.74))
+                and ((cand_conf > 0.92) or (check_poly_venue and poly_ask_180 is not None and poly_ask_180 > 0.74))
             )
 
             if (cand_conf >= conf_thresh or (ct_confirmed and cand_conf >= conf_thresh - 0.03)) and not vetoed and not chop_180_veto:
                 if overpriced_180:
-                    msg_180 = f"Quá đắt ở @3:00 ({cand_conf * 100:.0f}%, cần 1 ăn ≥ 0.35) — chờ hồi giá hoặc bỏ"
+                    msg_180 = f"Quá rõ ở @3:00 ({cand_conf * 100:.0f}% > 92%, Binance khóa lệnh hoặc chỉ trả ~1.01x) — Bỏ"
                     return {
                         "should_lock": False,
                         "dir": cand_dir,
@@ -606,9 +612,9 @@ class SignalPipeline:
                     "mode": lock_mode,
                     "conf": round(cand_conf, 4),
                     "low_conviction": False,
-                    "thin_margin_warning": False,
-                    "min_payout_ratio": 0.35 if key == "180" else None,
-                    "p_max_entry": 0.74 if key == "180" else None,
+                    "thin_margin_warning": bool(cand_conf >= 0.85),
+                    "min_payout_ratio": 0.20 if key == "180" else None,
+                    "p_max_entry": 0.83 if key == "180" else None,
                     "intervention_action": "COUNTER_TREND" if ct_confirmed else "CONFIRM",
                     "intervention_reason_vi": reason_vi,
                 }
@@ -638,14 +644,14 @@ class SignalPipeline:
 
         if key in ("240", "180"):
             poly_ask_180_f: Optional[float] = None
-            if poly is not None and getattr(poly, "status", None) == "ACTIVE":
+            if check_poly_venue and poly is not None and getattr(poly, "status", None) == "ACTIVE":
                 raw_ask_f = poly.up_best_ask if final_dir == "UP" else poly.down_best_ask
                 if raw_ask_f is not None and 0.0 < float(raw_ask_f) < 1.0:
                     poly_ask_180_f = float(raw_ask_f)
-            overpriced_180_f = bool((final_conf > 0.82) or (poly_ask_180_f is not None and poly_ask_180_f > 0.74))
+            overpriced_180_f = bool((final_conf > 0.92) or (check_poly_venue and poly_ask_180_f is not None and poly_ask_180_f > 0.74))
             skip_mode_180 = "OVERPRICED_SKIP" if overpriced_180_f else "ABSTAIN_SKIP"
             skip_reason_180 = (
-                f"⛔ Bỏ @3:00: quá đắt / ăn mỏng ({final_conf * 100:.0f}%, dưới chuẩn 1 ăn ≥ 0.35)."
+                f"⛔ Bỏ @3:00: quá rõ ({final_conf * 100:.0f}% > 92%, Binance khóa lệnh hoặc chỉ trả ~1.01x)."
                 if overpriced_180_f
                 else "⏸ Bỏ qua phiên này: @3:00 vẫn chop/nhiễu — bảo toàn vốn."
             )
