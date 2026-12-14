@@ -324,6 +324,36 @@ class SignalPipeline:
         early_basis_veto = False
         fut_taker_trap_veto = False
         poly_clob_veto = False
+        if key == "240" and (early_4m30 is None or not bool(early_4m30.is_valid)):
+            cand_raw: Literal["UP", "DOWN"] = "UP" if p_now >= 0.5 else "DOWN"
+            conf_raw = p_now if cand_raw == "UP" else (1.0 - p_now)
+            if tau_sec > deadline_sec:
+                return {
+                    "should_lock": False,
+                    "dir": cand_raw,
+                    "p_up": round(p_now, 4),
+                    "mode": "HOLDING",
+                    "conf": round(conf_raw, 4),
+                    "rem_sec": round(max(0.0, tau_sec - tau_lo), 1),
+                    "hold_reason_vi": "Đang nạp đủ 30 nến 1m cho bộ lọc @4p–3p30",
+                    "intervention_action": "DELAY_VETO",
+                    "intervention_reason_vi": "Đang nạp đủ 30 nến 1m cho bộ lọc Anti-Whipsaw @4p–3p30.",
+                }
+            return {
+                "should_lock": False,
+                "terminal_skip": True,
+                "dir": None,
+                "p_up": round(p_now, 4),
+                "mode": "ABSTAIN_SKIP",
+                "conf": round(conf_raw, 4),
+                "low_conviction": True,
+                "high_conviction": False,
+                "thin_margin_warning": False,
+                "early_verdict": "DELAY_VETO",
+                "intervention_action": "ABSTAIN_SKIP",
+                "intervention_reason_vi": "⏸ Bỏ @4p–3p30: chưa đủ nến lịch sử cho bộ lọc Anti-Whipsaw — chờ @3:00.",
+            }
+
         if (
             key == "240"
             and early_4m30 is not None
@@ -606,7 +636,7 @@ class SignalPipeline:
         final_dir: Literal["UP", "DOWN"] = "UP" if p_final >= 0.5 else "DOWN"
         final_conf = p_final if final_dir == "UP" else (1.0 - p_final)
 
-        if key == "180":
+        if key in ("240", "180"):
             poly_ask_180_f: Optional[float] = None
             if poly is not None and getattr(poly, "status", None) == "ACTIVE":
                 raw_ask_f = poly.up_best_ask if final_dir == "UP" else poly.down_best_ask

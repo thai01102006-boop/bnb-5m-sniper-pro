@@ -124,6 +124,15 @@ class BinanceFeed:
         self._klines_15m: list[KlineBar] = []
         self._fut_klines_1m: list[KlineBar] = []
         self._index_klines_1m: list[KlineBar] = []
+        primary_spot = self.config.binance_spot_rest.rstrip("/")
+        mirrors = [
+            primary_spot,
+            "https://data-api.binance.vision",
+            "https://api1.binance.com",
+            "https://api4.binance.com",
+        ]
+        self._spot_rest_mirrors: list[str] = list(dict.fromkeys(mirrors))
+        self._active_spot_rest: str = primary_spot
 
     async def start(self) -> None:
         if self._running:
@@ -160,6 +169,28 @@ class BinanceFeed:
                 pass
             self._client = None
 
+    async def _get_spot_ok(
+        self,
+        client: httpx.AsyncClient,
+        path: str,
+        params: dict[str, Any],
+    ) -> Optional[httpx.Response]:
+        """GET Binance Spot REST endpoint with automatic fallback to public market-data mirrors (e.g. HTTP 451)."""
+        candidates = [self._active_spot_rest] + [
+            m for m in self._spot_rest_mirrors if m != self._active_spot_rest
+        ]
+        for base in candidates:
+            try:
+                resp = await client.get(f"{base}{path}", params=params)
+                if resp.status_code == 200:
+                    if base != self._active_spot_rest:
+                        logger.info("Switched Binance Spot REST mirror to %s (fallback OK)", base)
+                        self._active_spot_rest = base
+                    return resp
+            except Exception:
+                continue
+        return None
+
     async def backfill(self) -> None:
         """Fetch trailing 1m/5m/15m klines, spot price, depth, and futures premiumIndex."""
         client = self._client or httpx.AsyncClient(timeout=self.config.http_timeout_sec)
@@ -167,28 +198,23 @@ class BinanceFeed:
         try:
             self._last_backfill_attempt_ms = int(time.time() * 1000)
             limit = self.config.kline_backfill_limit
-            spot_base = self.config.binance_spot_rest.rstrip("/")
             fut_base = self.config.binance_futures_rest.rstrip("/")
 
-            k1_req = client.get(
-                f"{spot_base}/api/v3/klines",
-                params={"symbol": "BNBUSDT", "interval": "1m", "limit": limit},
+            k1_req = self._get_spot_ok(
+                client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "1m", "limit": limit}
             )
-            k5_req = client.get(
-                f"{spot_base}/api/v3/klines",
-                params={"symbol": "BNBUSDT", "interval": "5m", "limit": min(limit, 60)},
+            k5_req = self._get_spot_ok(
+                client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "5m", "limit": min(limit, 60)}
             )
-            k15_req = client.get(
-                f"{spot_base}/api/v3/klines",
-                params={"symbol": "BNBUSDT", "interval": "15m", "limit": min(limit, 60)},
+            k15_req = self._get_spot_ok(
+                client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "15m", "limit": min(limit, 60)}
             )
             prem_req = client.get(
                 f"{fut_base}/fapi/v1/premiumIndex",
                 params={"symbol": "BNBUSDT"},
             )
-            sdepth_req = client.get(
-                f"{spot_base}/api/v3/depth",
-                params={"symbol": "BNBUSDT", "limit": 20},
+            sdepth_req = self._get_spot_ok(
+                client, "/api/v3/depth", {"symbol": "BNBUSDT", "limit": 20}
             )
             fdepth_req = client.get(
                 f"{fut_base}/fapi/v1/depth",
@@ -225,6 +251,14 @@ class BinanceFeed:
                         close_ms = int(row[6])
                         bars.append(parse_rest_kline(row, is_closed=(close_ms <= now_ms)))
                     setattr(self, target_attr, bars)
+
+            logger.info(
+                "Binance backfill complete via %s: k1=%d, k5=%d, k15=%d",
+                self._active_spot_rest,
+                len(self._klines_1m),
+                len(self._klines_5m),
+                len(self._klines_15m),
+            )
 
             fut_k1_resp = resps[6]
             if isinstance(fut_k1_resp, httpx.Response) and fut_k1_resp.status_code == 200:
@@ -278,27 +312,23 @@ class BinanceFeed:
     async def _rest_poll_once(self) -> None:
         if self._client is None:
             return
-        spot_base = self.config.binance_spot_rest.rstrip("/")
         fut_base = self.config.binance_futures_rest.rstrip("/")
         now_ms = int(time.time() * 1000)
 
-        ticker_req = self._client.get(
-            f"{spot_base}/api/v3/ticker/price", params={"symbol": "BNBUSDT"}
+        ticker_req = self._get_spot_ok(
+            self._client, "/api/v3/ticker/price", {"symbol": "BNBUSDT"}
         )
         prem_req = self._client.get(
             f"{fut_base}/fapi/v1/premiumIndex", params={"symbol": "BNBUSDT"}
         )
-        k1_req = self._client.get(
-            f"{spot_base}/api/v3/klines",
-            params={"symbol": "BNBUSDT", "interval": "1m", "limit": 5},
+        k1_req = self._get_spot_ok(
+            self._client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "1m", "limit": 5}
         )
-        k5_req = self._client.get(
-            f"{spot_base}/api/v3/klines",
-            params={"symbol": "BNBUSDT", "interval": "5m", "limit": 3},
+        k5_req = self._get_spot_ok(
+            self._client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "5m", "limit": 3}
         )
-        k15_req = self._client.get(
-            f"{spot_base}/api/v3/klines",
-            params={"symbol": "BNBUSDT", "interval": "15m", "limit": 3},
+        k15_req = self._get_spot_ok(
+            self._client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "15m", "limit": 3}
         )
         fut_k1_req = self._client.get(
             f"{fut_base}/fapi/v1/klines",
@@ -308,14 +338,13 @@ class BinanceFeed:
             f"{fut_base}/fapi/v1/indexPriceKlines",
             params={"pair": "BNBUSDT", "interval": "1m", "limit": 5},
         )
-        reqs = [ticker_req, prem_req, k1_req, k5_req, k15_req, fut_k1_req, idx_k1_req]
+        reqs: list[Any] = [ticker_req, prem_req, k1_req, k5_req, k15_req, fut_k1_req, idx_k1_req]
         depth_idx: Optional[int] = None
         if not self._spot_connected:
             depth_idx = len(reqs)
             reqs.append(
-                self._client.get(
-                    f"{spot_base}/api/v3/depth",
-                    params={"symbol": "BNBUSDT", "limit": 5},
+                self._get_spot_ok(
+                    self._client, "/api/v3/depth", {"symbol": "BNBUSDT", "limit": 5}
                 )
             )
 
@@ -391,14 +420,12 @@ class BinanceFeed:
     async def _refresh_higher_tf_bars(self) -> None:
         if self._client is None:
             return
-        spot_base = self.config.binance_spot_rest.rstrip("/")
         fut_base = self.config.binance_futures_rest.rstrip("/")
         now_ms = int(time.time() * 1000)
 
         reqs: list[Any] = [
-            self._client.get(
-                f"{spot_base}/api/v3/klines",
-                params={"symbol": "BNBUSDT", "interval": "1m", "limit": 2},
+            self._get_spot_ok(
+                self._client, "/api/v3/klines", {"symbol": "BNBUSDT", "interval": "1m", "limit": 2}
             ),
             self._client.get(
                 f"{fut_base}/fapi/v1/klines",

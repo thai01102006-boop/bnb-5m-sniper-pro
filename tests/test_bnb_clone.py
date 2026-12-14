@@ -630,6 +630,38 @@ def test_db_lock_mode_migration_and_abstain_grading(tmp_path: Path) -> None:
     assert skip_row["primary_qualified"] is False
 
 
+def test_240_never_falls_back_to_ai_deadline_when_early_invalid(tmp_path: Path) -> None:
+    from app.models import ProbEstimate
+
+    _, pipe = _make_pipeline(tmp_path)
+    epoch = 1_794_808_800
+    now_ms = epoch * 1000 + 88_000
+    bars = _make_bnb_early_bars(epoch, first_bar_delta=0.40, first_bar_tbr=0.80)
+    strike = bars[-1].open
+    snap = BinanceSnapshot(
+        ts_ms=now_ms,
+        spot_price=bars[-1].close,
+        futures_mark=bars[-1].close + 0.03,
+        binance_index=bars[-1].close,
+        klines_1m=bars,
+        last_update_ms=now_ms,
+    )
+    fv = FeatureExtractor().compute(binance=snap, strike=strike, now_sec=now_ms / 1000.0)
+    probs = ProbEstimate(
+        p_phys_up=0.76, p_cal_up=0.77, p_cal_down=0.23, confidence_band=(0.71, 0.83),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.15, vol_scale=0.90,
+        ai_dir="UP", chart_dir="UP", counter_chart=False,
+    )
+    res_dead = pipe.evaluate_ai_window_lock(
+        epoch=epoch, key="240", tau_sec=212.0, tau_hi=240.0, tau_lo=210.0, deadline_sec=212.5,
+        conf_thresh=0.70, fv=fv, probs=probs, early_4m30=None, binance=snap,
+    )
+    assert res_dead["should_lock"] is False
+    assert res_dead["terminal_skip"] is True
+    assert res_dead["mode"] == "ABSTAIN_SKIP"
+    assert res_dead["dir"] is None
+
+
 def test_bnb_loaded_weights_and_strict_causality() -> None:
     from app.quant.binance_patterns import _d5_predict_from_features
     from app.quant.early_4m30 import evaluate_early_4m30
