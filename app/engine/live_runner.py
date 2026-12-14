@@ -53,6 +53,7 @@ from app.quant.patterns import PatternScanResult
 from app.quant.probability import ProbabilityModel
 from app.quant.risk import RiskManager
 from app.quant.signals import SignalEngine, implied_prob_to_net_payout_ratio
+from app.storage.cloud_sync import is_cloud_sync_enabled, push_snapshot_to_postgres
 from app.storage.db import DatabaseRepository
 
 __all__ = [
@@ -152,6 +153,8 @@ class LiveRunner:
         self._running = False
         self._started_mono = time.monotonic()
         self._loop_task: Optional[asyncio.Task[Any]] = None
+        self._cloud_sync_task: Optional[asyncio.Task[Any]] = None
+        self._last_cloud_sync_mono: float = 0.0
         self._lock = asyncio.Lock()
 
         self._ws_clients = self.broadcaster.clients
@@ -274,6 +277,18 @@ class LiveRunner:
             await self.db.save_risk_state(self.risk_manager.state, updated_at_ms=self._now_ms())
         except Exception as exc:
             logger.warning("Failed to persist RiskState on shutdown: %s", exc)
+        if self._cloud_sync_task is not None and not self._cloud_sync_task.done():
+            self._cloud_sync_task.cancel()
+            try:
+                await self._cloud_sync_task
+            except asyncio.CancelledError:
+                pass
+            self._cloud_sync_task = None
+        if self.enable_live_feeds and is_cloud_sync_enabled():
+            try:
+                await asyncio.to_thread(push_snapshot_to_postgres, self.db.db_path)
+            except Exception as exc:
+                logger.warning("Final Postgres cloud backup warning: %s", exc)
         try:
             await self.binance_feed.stop()
         except Exception:
@@ -314,6 +329,10 @@ class LiveRunner:
                     ):
                         self._schedule_gemini_intel_refresh(force=False)
                     await self.recompute_now(broadcast=True)
+                    if self.enable_live_feeds and is_cloud_sync_enabled():
+                        now_m = time.monotonic()
+                        if (now_m - self._last_cloud_sync_mono) >= 180.0:
+                            self.schedule_cloud_backup()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -626,6 +645,7 @@ class LiveRunner:
         unsettled_trades = await self.db.list_unsettled_trade_epochs(before_epoch=current_epoch)
         candidate_epochs = sorted({int(r["epoch"]) for r in unsettled_preds} | set(unsettled_trades))
         fee_rate = self.signal_engine.fee_config.fee_rate
+        settled_any = False
         for ep in candidate_epochs:
             row = await self.db.get_round(ep)
             if row and row.get("status") == "SETTLED" and row.get("outcome") in ("UP", "DOWN"):
@@ -636,6 +656,24 @@ class LiveRunner:
                     outcome=row["outcome"],
                     fee_rate=fee_rate,
                 )
+                settled_any = True
+        if settled_any and self.enable_live_feeds and is_cloud_sync_enabled():
+            self.schedule_cloud_backup()
+
+    def schedule_cloud_backup(self) -> None:
+        if not is_cloud_sync_enabled():
+            return
+        if self._cloud_sync_task is not None and not self._cloud_sync_task.done():
+            return
+        self._last_cloud_sync_mono = time.monotonic()
+
+        async def _run_sync() -> None:
+            try:
+                await asyncio.to_thread(push_snapshot_to_postgres, self.db.db_path)
+            except Exception as exc:
+                logger.warning("Background cloud backup error: %s", exc)
+
+        self._cloud_sync_task = asyncio.create_task(_run_sync(), name="cloud-db-sync")
 
     def _emit_alerts(
         self, epoch: int, ts_ms: int, candidates: list[dict[str, Any]]

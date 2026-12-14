@@ -199,3 +199,51 @@ def test_bnb_scaled_execution_guards_and_api_ui(tmp_path: Path) -> None:
         assert "BNBUSDT" in html
         assert 'data-step="-0.01"' in html
         assert 'data-step="0.01"' in html
+
+        # Backup endpoint returns valid gzipped SQLite snapshot
+        bk = client.get("/api/backup/db.gz")
+        assert bk.status_code == 200
+        assert bk.headers["content-type"] == "application/gzip"
+
+        import gzip
+        import sqlite3
+        from scripts.merge_state_backup import merge_sqlite_gz
+
+        # Seed existing snapshot with 1 settled round, merge with an empty snapshot -> must preserve existing row
+        existing_db = tmp_path / "existing.db"
+        conn = sqlite3.connect(str(existing_db))
+        conn.executescript(Path("app/storage/db.py").read_text(encoding="utf-8").split('_SCHEMA_SQL = """')[1].split('"""')[0])
+        conn.execute(
+            "INSERT INTO round_predictions (epoch, round_start_ms, round_end_ms, outcome, correct_240, had_signal) VALUES (?, ?, ?, ?, ?, ?)",
+            (1764599700, 1764599700000, 1764600000000, "UP", 1, 0),
+        )
+        conn.commit()
+        conn.close()
+        existing_gz = tmp_path / "existing.db.gz"
+        existing_gz.write_bytes(gzip.compress(existing_db.read_bytes()))
+        incoming_gz = tmp_path / "incoming.db.gz"
+        incoming_gz.write_bytes(bk.content)
+        merged_gz = tmp_path / "merged.db.gz"
+
+        res = merge_sqlite_gz(existing_gz, incoming_gz, merged_gz)
+        assert res["merged_rounds"] >= 1
+        m_db = tmp_path / "verify_merged.db"
+        m_db.write_bytes(gzip.decompress(merged_gz.read_bytes()))
+        mc = sqlite3.connect(str(m_db))
+        ep_rows = [r[0] for r in mc.execute("SELECT epoch FROM round_predictions").fetchall()]
+        mc.close()
+        assert 1764599700 in ep_rows
+
+
+def test_cloud_seed_restore_without_postgres(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    from app.storage.cloud_sync import is_cloud_sync_enabled, restore_from_postgres_or_seed
+
+    assert is_cloud_sync_enabled() is False
+    seed_gz = Path(__file__).resolve().parent.parent / "deploy" / "seed" / "bnb_sniper.db.gz"
+    target_db = tmp_path / "restored.db"
+    res = restore_from_postgres_or_seed(target_db, seed_gz_path=seed_gz)
+    assert res["restored"] is True
+    assert res["source"] == "seed"
+    assert res["rounds"] >= 30
+    assert target_db.exists()

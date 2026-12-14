@@ -1,3 +1,8 @@
+databases:
+  - name: bnb-5m-sniper-db
+    region: singapore
+    plan: free
+
 services:
   - type: web
     name: bnb-5m-sniper-pro
@@ -12,3 +17,7 @@ services:
         value: "1"
       - key: SNIPER_DB_PATH
         value: /tmp/bnb_sniper.db
+      - key: DATABASE_URL
+        fromDatabase:
+          name: bnb-5m-sniper-db
+          property: connectionString

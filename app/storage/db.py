@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gzip
 import sqlite3
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -1148,3 +1150,45 @@ class DatabaseRepository:
             "discipline_summary": _compute_discipline_summary(all_trades),
             "server_ts": int(time.time() * 1000),
         }
+
+
+def export_sqlite_backup_gzip(db_path: Path, keep_ticks_hours: int = 24) -> tuple[bytes, int, int]:
+    """Create a WAL-safe, compact gzipped snapshot of the SQLite database."""
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database file not found: {db_path}")
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+        tmp_path = Path(tf.name)
+
+    try:
+        src = sqlite3.connect(str(db_path), timeout=15.0)
+        dst = sqlite3.connect(str(tmp_path))
+        try:
+            src.backup(dst)
+        finally:
+            src.close()
+
+        cutoff_ms = int((time.time() - max(1, int(keep_ticks_hours)) * 3600) * 1000)
+        try:
+            dst.execute("DELETE FROM market_ticks WHERE ts_ms < ?", (cutoff_ms,))
+        except sqlite3.OperationalError:
+            pass
+        try:
+            n_rounds = int(dst.execute("SELECT COUNT(*) FROM round_predictions").fetchone()[0])
+        except sqlite3.OperationalError:
+            n_rounds = 0
+        try:
+            n_trades = int(dst.execute("SELECT COUNT(*) FROM manual_trades").fetchone()[0])
+        except sqlite3.OperationalError:
+            n_trades = 0
+        dst.commit()
+        dst.execute("VACUUM")
+        dst.close()
+
+        gz_bytes = gzip.compress(tmp_path.read_bytes(), compresslevel=6)
+        return gz_bytes, n_rounds, n_trades
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import csv
 import hmac
@@ -22,6 +23,8 @@ import qrcode.image.svg
 from app.config import BASE_DIR, Settings, get_settings
 from app.engine.live_runner import LiveDashboardPayload, LiveRunner, build_lan_urls
 from app.models import AlertEvent, ExternalIntelState, TradingAgentsEvaluation
+from app.storage.cloud_sync import get_cloud_sync_status, is_cloud_sync_enabled
+from app.storage.db import export_sqlite_backup_gzip
 
 WEB_DIR = BASE_DIR / "web"
 
@@ -326,6 +329,8 @@ def create_app(
             "legacy_council_enabled": bool(r.settings.trading_agents.legacy_council_enabled),
             "feed_warning": h.feed_warning,
             "db_ok": h.db_ok,
+            "cloud_persistence": "POSTGRES" if is_cloud_sync_enabled() else "LOCAL_SQLITE",
+            "cloud_sync": get_cloud_sync_status(),
             "ws_clients": h.ws_clients,
             "enable_live_feeds": h.enable_live_feeds,
             "lan_urls": lan_urls,
@@ -522,6 +527,7 @@ def create_app(
                     break
 
         await r.recompute_now(broadcast=True)
+        r.schedule_cloud_backup()
         return {"trade": trade}
 
     @fastapi_app.delete("/api/forward/trades/{trade_id}")
@@ -531,6 +537,7 @@ def create_app(
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Trade {trade_id} not found")
         await r.recompute_now(broadcast=True)
+        r.schedule_cloud_backup()
         return {"deleted": True, "id": trade_id}
 
     @fastapi_app.get("/api/forward/export.csv")
@@ -660,6 +667,26 @@ def create_app(
         return JSONResponse(
             content=st.model_dump(mode="json"),
             headers={"Cache-Control": "no-store"},
+        )
+
+    @fastapi_app.get("/api/backup/db.gz")
+    async def download_sqlite_backup() -> Response:
+        r = _get_runner()
+        try:
+            gz_bytes, n_rounds, n_trades = await asyncio.to_thread(
+                export_sqlite_backup_gzip, r.db.db_path
+            )
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Database not initialized yet")
+        return Response(
+            content=gz_bytes,
+            media_type="application/gzip",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": 'attachment; filename="bnb_sniper.db.gz"',
+                "X-Round-Predictions-Count": str(n_rounds),
+                "X-Manual-Trades-Count": str(n_trades),
+            },
         )
 
     @fastapi_app.get("/api/qr.svg")
