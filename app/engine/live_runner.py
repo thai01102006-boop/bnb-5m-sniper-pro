@@ -524,7 +524,7 @@ class LiveRunner:
 
         active_hold: Optional[dict[str, Any]] = None
         windows = (
-            ("240", "@4p–3p30", 240.0, 210.0, 212.5, 0.64),
+            ("240", "@4p–3p30", 240.0, 210.0, 212.5, 0.70),
             ("180", "@3:00", 180.0, 165.0, 167.0, 0.68),
             ("60", "@1:00", 60.0, 45.0, 47.0, 0.75),
         )
@@ -557,6 +557,7 @@ class LiveRunner:
                     "counter_chart": bool(locked_dir != probs.chart_dir),
                     "low_conviction": bool(res.get("low_conviction", False)),
                     "high_conviction": bool(res.get("high_conviction", False)),
+                    "thin_margin_warning": bool(res.get("thin_margin_warning", False)),
                     "early_verdict": res.get("early_verdict"),
                     "conf": float(res.get("conf", 0.5)),
                     "intervention_action": str(res.get("intervention_action", "NEUTRAL")),
@@ -1050,12 +1051,17 @@ class LiveRunner:
                 lk_dir_vi = "TĂNG" if lk_dir == "UP" else "GIẢM"
                 ai_intervention_reason_vi = str((lk_meta or {}).get("intervention_reason_vi") or "")
                 tag_note = (
-                    f"⚠️ Biên độ nhiễu {lk_prob * 100:.0f}% < 60% — Khuyên Đứng Ngoài"
+                    f"⚠️ Vùng nhiễu {lk_prob * 100:.0f}% < {'70%' if ai_active_window == '@4p–3p30' else '60%'} — Đứng Ngoài / Chờ @3:00"
                     if lk_meta and lk_meta.get("low_conviction")
                     else (
                         f"🔄 AI Ngược Xu Thế ({lk_prob * 100:.1f}%)"
                         if lk_meta and lk_meta.get("mode") == "AI_COUNTER_TREND"
-                        else f"✅ AI Đã Chốt ({lk_prob * 100:.1f}%)"
+                        else (
+                            f"✅ AI Đã Chốt ({lk_prob * 100:.1f}%) • ⚠️ Giá Đắt / Ăn Mỏng — Canh P_max"
+                            if ai_active_window == "@4p–3p30"
+                            and (lk_prob >= 0.85 or (lk_meta and lk_meta.get("thin_margin_warning")))
+                            else f"✅ AI Đã Chốt ({lk_prob * 100:.1f}%)"
+                        )
                     )
                 )
                 ai_status_headline_vi = f"{ai_active_window} Chốt {lk_dir_vi} • {tag_note}"

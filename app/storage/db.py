@@ -318,9 +318,10 @@ def _enrich_prediction_row(row: dict[str, Any]) -> dict[str, Any]:
         primary_conf = round(float(primary_p_up) if primary_dir == "UP" else (1.0 - float(primary_p_up)), 4)
     out["primary_conf"] = primary_conf
 
+    min_q_conf = 0.70 if primary_source == "240" else 0.58
     if primary_source == "60":
         quality_tag = "LATE_RESTART_60"
-    elif primary_conf is not None and primary_conf < 0.58:
+    elif primary_conf is not None and primary_conf < min_q_conf:
         quality_tag = "CHOP_SKIP"
     elif primary_dir in ("UP", "DOWN"):
         quality_tag = "QUALIFIED"

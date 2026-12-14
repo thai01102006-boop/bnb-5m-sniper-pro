@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 import time
 from typing import Any, Literal, Optional, Sequence
 
@@ -20,6 +22,43 @@ from app.quant.signals import compute_effective_cost, compute_max_share_price
 
 EPS = 1e-9
 MODEL_VERSION = "early-4m30-l2-v1"
+
+_EARLY_4M30_WEIGHTS_CACHE: Optional[tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], float]] = None
+
+
+def _load_early_4m30_weights() -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], float]:
+    """Load optional BNB-calibrated @4p-3p30s weights, falling back to frozen defaults."""
+    global _EARLY_4M30_WEIGHTS_CACHE
+    if _EARLY_4M30_WEIGHTS_CACHE is not None:
+        return _EARLY_4M30_WEIGHTS_CACHE
+    p = Path(__file__).resolve().parent.parent.parent / "artifacts" / "early_4m30_weights.json"
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            mu = tuple(float(x) for x in data.get("scaler_mean", ()))
+            sc = tuple(float(x) for x in data.get("scaler_scale", ()))
+            coef = tuple(float(x) for x in data.get("coef", ()))
+            intercept = float(data.get("intercept", EARLY_4M30_INTERCEPT))
+            n_feat = len(EARLY_4M30_FEATURE_NAMES)
+            if (
+                len(mu) == n_feat
+                and len(sc) == n_feat
+                and len(coef) == n_feat
+                and math.isfinite(intercept)
+                and all(math.isfinite(v) for v in (*mu, *sc, *coef))
+                and all(v > 0.0 for v in sc)
+            ):
+                _EARLY_4M30_WEIGHTS_CACHE = (mu, sc, coef, intercept)
+                return _EARLY_4M30_WEIGHTS_CACHE
+        except Exception:
+            pass
+    _EARLY_4M30_WEIGHTS_CACHE = (
+        EARLY_4M30_SCALER_MEAN,
+        EARLY_4M30_SCALER_SCALE,
+        EARLY_4M30_COEF,
+        EARLY_4M30_INTERCEPT,
+    )
+    return _EARLY_4M30_WEIGHTS_CACHE
 
 
 def empirical_bayes_conservative_prob(
@@ -751,6 +790,7 @@ def evaluate_early_4m30(
     slippage: float = 0.01,
     strike_gap_max_usd: float = 0.50,
     eligible_rules: Optional[Sequence[str]] = None,
+    settlement_venue: str = "BINANCE_SPOT",
 ) -> Early4m30ScanResult:
     """Strictly causal @4p-3p30s (210 <= tau <= 240s) calibration, lock filter, and sniper setup scanner."""
     t0 = time.perf_counter()
@@ -989,13 +1029,14 @@ def evaluate_early_4m30(
         d_basis_1m,
     )
 
-    logit = EARLY_4M30_INTERCEPT
+    mu_vec, sc_vec, coef_vec, intercept_v = _load_early_4m30_weights()
+    logit = intercept_v
     for fname, val, mu, sc, w in zip(
         EARLY_4M30_FEATURE_NAMES,
         feat_vec,
-        EARLY_4M30_SCALER_MEAN,
-        EARLY_4M30_SCALER_SCALE,
-        EARLY_4M30_COEF,
+        mu_vec,
+        sc_vec,
+        coef_vec,
     ):
         v_clean = _clean_float(val, 0.0)
         if fname == "ig_bps":
@@ -1025,9 +1066,10 @@ def evaluate_early_4m30(
             pxs = [px for _, px in valid_ticks]
             subminute_range_bps = ((max(pxs) - min(pxs)) / max(strike_px, EPS)) * 10_000.0
             last_side = 0
+            flip_deadband_usd = max(0.01, strike_px * 0.00002)
             for px in pxs:
                 diff_px = px - strike_px
-                if abs(diff_px) < 1.0:
+                if abs(diff_px) < flip_deadband_usd:
                     continue
                 side = 1 if diff_px > 0 else -1
                 if last_side != 0 and side != last_side:
@@ -1041,6 +1083,8 @@ def evaluate_early_4m30(
     strike_gap_usd = abs(strike_px - float(ptb_px)) if ptb_px is not None else 0.0
     strike_dist_usd = abs(spot_px - strike_px)
 
+    check_poly_gap = settlement_venue == "POLYMARKET"
+
     # Failure-mode flags
     failure_flags: list[str] = []
     if abs(z_dist) < 0.25:
@@ -1051,7 +1095,7 @@ def evaluate_early_4m30(
         failure_flags.append("BLOWOFF_WICK_1M")
     if ntvi_align <= -0.25:
         failure_flags.append("NTVI_DIVERGENCE")
-    if strike_gap_usd > strike_gap_max_usd:
+    if check_poly_gap and strike_gap_usd > strike_gap_max_usd:
         failure_flags.append("STRIKE_BASIS_GAP_HIGH")
     if subminute_flip_count >= 2:
         failure_flags.append("SUBMINUTE_STRIKE_WHIPSAW")
@@ -1073,13 +1117,13 @@ def evaluate_early_4m30(
     cont_struct = (
         in_window
         and first_bar_closed
-        and cont_prob >= 0.68
+        and cont_prob >= 0.70
         and (z_dist * cont_sign) >= 0.25
         and cont_clv >= 0.20
         and cont_wick_opp <= 0.28
         and cont_zw60 <= 2.0
         and ntvi_align >= -0.10
-        and strike_gap_usd <= strike_gap_max_usd
+        and ((not check_poly_gap) or strike_gap_usd <= strike_gap_max_usd)
     )
     cont_p_max = compute_max_share_price(
         model_prob=cont_prob,
@@ -1271,15 +1315,15 @@ def evaluate_early_4m30(
         veto_reasons_vi.append("Nến 1 phút đầu phiên chưa đóng hoàn chỉnh.")
         lock_reason_vi = "Chờ đóng nến 1 phút đầu phiên để xác nhận."
     else:
-        if conf_4m30 < 0.66:
-            veto_reasons_vi.append(f"Độ tin cậy {conf_4m30*100:.1f}% < 66% (vùng nhiễu).")
+        if conf_4m30 < 0.70:
+            veto_reasons_vi.append(f"Độ tin cậy {conf_4m30*100:.1f}% < 70% (vùng nhiễu).")
         if abs(z_dist) < 0.25:
             veto_reasons_vi.append(f"Chop sát Strike (|z|={abs(z_dist):.2f}σ < 0.25σ).")
         if opp_wick_ratio >= 0.35:
             veto_reasons_vi.append(f"Râu xả ngược phút 1 lớn ({opp_wick_ratio*100:.0f}% >= 35%).")
         if ntvi_align <= -0.25:
             veto_reasons_vi.append(f"Phân kỳ dòng tiền Taker NTVI ({ntvi_align:+.2f} <= -0.25).")
-        if strike_gap_usd > strike_gap_max_usd and conf_4m30 < 0.75:
+        if check_poly_gap and strike_gap_usd > strike_gap_max_usd and conf_4m30 < 0.75:
             veto_reasons_vi.append(f"Lệch Strike Binance-Polymarket lớn (${strike_gap_usd:.2f} > ${strike_gap_max_usd:.2f}).")
         if subminute_flip_count >= 2 and abs(z_dist) < 1.5:
             veto_reasons_vi.append(f"Giá lắc qua Strike {subminute_flip_count} lần trong phút 2 (whipsaw).")

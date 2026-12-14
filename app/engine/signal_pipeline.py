@@ -213,6 +213,7 @@ class SignalPipeline:
                 fee_rate=self.signal_engine.fee_config.fee_rate,
                 slippage=self.signal_engine.fee_config.default_slippage,
                 eligible_rules=eligible_rules,
+                settlement_venue=str(getattr(self.settings, "settlement_venue", "BINANCE_SPOT")),
             )
         except Exception as exc:
             logger.warning("Early @4p–3p30s scan error: %s", exc)
@@ -352,8 +353,8 @@ class SignalPipeline:
             )
             check_poly_basis = (venue == "POLYMARKET")
             early_basis_veto = bool(
-                ("STRIKE_BASIS_GAP_HIGH" in diag_flags)
-                or (check_poly_basis and ((gap_usd > 0.50) or spot_opposes_ptb))
+                check_poly_basis
+                and (("STRIKE_BASIS_GAP_HIGH" in diag_flags) or (gap_usd > 0.50) or spot_opposes_ptb)
             )
             p_eff_e = max(0.005, min(0.995, p_now + 0.5 * ta_adj_up))
             exec_guards = evaluate_early_4m30_execution_guards(
@@ -384,7 +385,7 @@ class SignalPipeline:
                     early_4m30.should_lock
                     and early_verdict == "CONFIRM"
                     and e_dir in ("UP", "DOWN")
-                    and e_conf >= 0.58
+                    and e_conf >= 0.70
                     and not ta_oppose_e
                     and not ta_delay_e
                 ):
@@ -417,8 +418,9 @@ class SignalPipeline:
                         "p_up": round(p_eff_e, 4),
                         "mode": "AI_4M30_CONFIRMED",
                         "conf": round(e_conf, 4),
-                        "low_conviction": e_conf < 0.60,
+                        "low_conviction": e_conf < 0.70,
                         "high_conviction": bool(ta_conf_e and e_conf >= 0.70),
+                        "thin_margin_warning": bool(e_conf >= 0.85),
                         "early_verdict": early_verdict,
                         "intervention_action": "CONFIRM",
                         "intervention_reason_vi": f"@4p–3p30s Anti-Whipsaw CONFIRM: {early_4m30.lock_reason_vi}",
@@ -427,8 +429,8 @@ class SignalPipeline:
                     st["sustain_dir"], st["sustain_start_tau"], st["sustain_ticks"] = None, None, 0
                     if ta_oppose_e or ta_delay_e:
                         reason_e = f"Macro/Veto phản đối khóa @4p–3p30s ({ta_reason})"
-                    elif e_conf < 0.58 and early_verdict == "CONFIRM":
-                        reason_e = f"Xác suất hỗn hợp {e_conf * 100:.1f}% < 58% (vùng chop 50/50)"
+                    elif e_conf < 0.70 and early_verdict == "CONFIRM":
+                        reason_e = f"Xác suất hỗn hợp {e_conf * 100:.1f}% < 70% (vùng nhiễu — đứng ngoài / chờ @3:00)"
                     else:
                         reason_e = f"@4p–3p30s {early_verdict}: {early_4m30.lock_reason_vi}"
                 cand_e: Literal["UP", "DOWN"] = "UP" if p_now >= 0.5 else "DOWN"
@@ -486,6 +488,7 @@ class SignalPipeline:
                     "mode": lock_mode,
                     "conf": round(cand_conf, 4),
                     "low_conviction": False,
+                    "thin_margin_warning": bool(key == "240" and cand_conf >= 0.85),
                     "intervention_action": "COUNTER_TREND" if ct_confirmed else "CONFIRM",
                     "intervention_reason_vi": reason_vi,
                 }
@@ -519,7 +522,7 @@ class SignalPipeline:
             "mode": "AI_COUNTER_TREND" if ct_deadline else "AI_DEADLINE",
             "conf": round(final_conf, 4),
             "low_conviction": (
-                final_conf < 0.60
+                final_conf < (0.70 if key == "240" else 0.60)
                 or early_basis_veto
                 or fut_taker_trap_veto
                 or poly_clob_veto
@@ -527,6 +530,7 @@ class SignalPipeline:
                 or (key == "240" and ta_intervention == "DELAY_VETO")
             ),
             "high_conviction": False,
+            "thin_margin_warning": bool(key == "240" and final_conf >= 0.85),
             "early_verdict": early_verdict,
             "intervention_action": "COUNTER_TREND" if ct_deadline else ta_intervention,
             "intervention_reason_vi": f"Chốt cuối cửa sổ ({ta_reason})" if ta_reason else "Chốt cuối cửa sổ theo quỹ đạo & dòng tiền",

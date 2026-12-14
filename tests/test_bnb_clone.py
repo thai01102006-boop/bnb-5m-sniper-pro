@@ -247,3 +247,214 @@ def test_cloud_seed_restore_without_postgres(tmp_path: Path, monkeypatch: pytest
     assert res["source"] == "seed"
     assert res["rounds"] >= 30
     assert target_db.exists()
+
+
+def _make_bnb_early_bars(
+    epoch: int, *, first_bar_delta: float = 0.08, first_bar_tbr: float = 0.75
+) -> list[KlineBar]:
+    start_ms = epoch * 1000 - 499 * 60_000
+    bars: list[KlineBar] = []
+    px = 445.00
+    for i in range(499):
+        t0 = start_ms + i * 60_000
+        swing = 0.12 if (i // 12) % 2 == 0 else -0.12
+        o = round(445.00 + swing, 4)
+        c = round(o + (0.015 if i % 2 == 0 else -0.010), 4)
+        bars.append(
+            KlineBar(
+                open_time_ms=t0,
+                close_time_ms=t0 + 59_999,
+                open=o,
+                high=round(max(o, c) + 0.06, 4),
+                low=round(min(o, c) - 0.06, 4),
+                close=c,
+                volume=120.0,
+                taker_buy_base_vol=64.0,
+                is_closed=True,
+            )
+        )
+        px = c
+    o0 = px
+    c0 = round(o0 + first_bar_delta, 4)
+    bars.append(
+        KlineBar(
+            open_time_ms=epoch * 1000,
+            close_time_ms=epoch * 1000 + 59_999,
+            open=o0,
+            high=round(max(o0, c0) + 0.01, 4),
+            low=round(min(o0, c0) - 0.01, 4),
+            close=c0,
+            volume=240.0,
+            taker_buy_base_vol=round(240.0 * first_bar_tbr, 4),
+            is_closed=True,
+        )
+    )
+    return bars
+
+
+def test_bnb_whipsaw_deadband_and_poly_gap_venue_gating() -> None:
+    from app.quant.early_4m30 import evaluate_early_4m30
+
+    epoch = 1_794_808_800
+    now_ms = epoch * 1000 + 80_000
+    bars = _make_bnb_early_bars(epoch, first_bar_delta=0.40, first_bar_tbr=0.82)
+    strike = bars[-1].open
+
+    # BNB $0.05 oscillations across strike must be detected as whipsaw (Fix #2: no $1.0 BTC deadband)
+    ticks = [
+        (epoch * 1000 + 60_000, strike + 0.05),
+        (epoch * 1000 + 65_000, strike - 0.05),
+        (epoch * 1000 + 70_000, strike + 0.04),
+        (epoch * 1000 + 75_000, strike - 0.04),
+        (epoch * 1000 + 80_000, strike + 0.05),
+    ]
+    res_ws = evaluate_early_4m30(
+        bars_1m=bars,
+        now_ms=now_ms,
+        tau_sec=220.0,
+        active_strike=strike,
+        spot_price=strike + 0.05,
+        subminute_ticks=ticks,
+        settlement_venue="BINANCE_SPOT",
+    )
+    assert res_ws.diagnostics.subminute_flip_count >= 2
+    assert "SUBMINUTE_STRIKE_WHIPSAW" in res_ws.diagnostics.failure_flags
+    assert res_ws.lock_verdict == "DELAY_VETO"
+    assert res_ws.should_lock is False
+
+    # Fix #4: Polymarket $2.00 strike gap must be ignored on BINANCE_SPOT, flagged on POLYMARKET
+    res_spot = evaluate_early_4m30(
+        bars_1m=bars,
+        now_ms=now_ms,
+        tau_sec=220.0,
+        active_strike=strike,
+        spot_price=strike + 0.35,
+        poly_strike=strike - 2.00,
+        settlement_venue="BINANCE_SPOT",
+    )
+    assert "STRIKE_BASIS_GAP_HIGH" not in res_spot.diagnostics.failure_flags
+
+    res_poly = evaluate_early_4m30(
+        bars_1m=bars,
+        now_ms=now_ms,
+        tau_sec=220.0,
+        active_strike=strike,
+        spot_price=strike + 0.35,
+        poly_strike=strike - 2.00,
+        settlement_venue="POLYMARKET",
+    )
+    assert "STRIKE_BASIS_GAP_HIGH" in res_poly.diagnostics.failure_flags
+
+
+def test_bnb_70pct_gate_qualified_and_thin_margin_warning(tmp_path: Path) -> None:
+    from app.quant.early_4m30 import evaluate_early_4m30
+    from app.storage.db import _enrich_prediction_row
+
+    epoch = 1_794_808_800
+    now_ms = epoch * 1000 + 65_000
+    bars = _make_bnb_early_bars(epoch, first_bar_delta=0.14, first_bar_tbr=0.58)
+    strike = bars[-1].open
+    res_mid = evaluate_early_4m30(
+        bars_1m=bars,
+        now_ms=now_ms,
+        tau_sec=235.0,
+        active_strike=strike,
+        spot_price=strike + 0.14,
+        settlement_venue="BINANCE_SPOT",
+    )
+    if res_mid.confidence_4m30 < 0.70:
+        assert res_mid.lock_verdict == "DELAY_VETO"
+        assert res_mid.should_lock is False
+
+    # DB enrichment: < 0.70 on @4p-3p30 -> CHOP_SKIP, >= 0.70 -> QUALIFIED
+    low_row = _enrich_prediction_row(
+        {"epoch": epoch, "pred_dir_240": "UP", "p_up_240": 0.67, "outcome": "UP", "correct_240": 1}
+    )
+    assert low_row["primary_quality_tag"] == "CHOP_SKIP"
+    assert low_row["primary_qualified"] is False
+
+    ok_row = _enrich_prediction_row(
+        {"epoch": epoch, "pred_dir_240": "UP", "p_up_240": 0.74, "outcome": "UP", "correct_240": 1}
+    )
+    assert ok_row["primary_quality_tag"] == "QUALIFIED"
+    assert ok_row["primary_qualified"] is True
+
+    # Pipeline >= 85% thin_margin_warning on @4p-3p30
+    from app.engine.signal_pipeline import SignalPipeline
+    from app.agents.gemini_external_intel import GeminiExternalIntelService
+    from app.agents.trading_agents_bridge import TradingAgentsBridge
+    from app.models import ProbEstimate
+    from app.quant.signals import SignalEngine
+
+    cfg = Settings(db_path=tmp_path / "pipe.db")
+    pipe = SignalPipeline(
+        settings=cfg,
+        signal_engine=SignalEngine(cfg.fee.model_copy()),
+        trading_agents_bridge=TradingAgentsBridge(config=cfg.trading_agents, artifacts_dir=cfg.artifacts_dir),
+        gemini_intel=GeminiExternalIntelService(data_dir=tmp_path),
+    )
+    bars_strong = _make_bnb_early_bars(epoch, first_bar_delta=0.65, first_bar_tbr=0.90)
+    snap = BinanceSnapshot(
+        ts_ms=now_ms,
+        spot_price=bars_strong[-1].close,
+        futures_mark=bars_strong[-1].close + 0.05,
+        binance_index=bars_strong[-1].close,
+        klines_1m=bars_strong,
+        last_update_ms=now_ms,
+    )
+    fv = FeatureExtractor().compute(binance=snap, strike=bars_strong[-1].open, now_sec=now_ms / 1000.0)
+    probs_hi = ProbEstimate(
+        p_phys_up=0.90, p_cal_up=0.92, p_cal_down=0.08, confidence_band=(0.86, 0.96),
+        model_version="bayes-multifeed-t5-v4-bnb", oos_brier=0.16, mu_drift_z=0.35, vol_scale=0.85,
+        ai_dir="UP", chart_dir="UP", counter_chart=False,
+    )
+    e4_hi = evaluate_early_4m30(
+        bars_1m=bars_strong, now_ms=now_ms, tau_sec=212.0,
+        active_strike=bars_strong[-1].open, spot_price=bars_strong[-1].close,
+        settlement_venue="BINANCE_SPOT",
+    )
+    lock_res = pipe.evaluate_ai_window_lock(
+        epoch=epoch, key="240", tau_sec=212.0, tau_hi=240.0, tau_lo=210.0, deadline_sec=212.5,
+        conf_thresh=0.70, fv=fv, probs=probs_hi, early_4m30=e4_hi, binance=snap,
+    )
+    assert lock_res["should_lock"] is True
+    assert lock_res["thin_margin_warning"] is True
+
+
+def test_bnb_loaded_weights_and_strict_causality() -> None:
+    from app.quant.binance_patterns import _d5_predict_from_features
+    from app.quant.early_4m30 import evaluate_early_4m30
+    from app.quant.probability import ProbabilityModel
+
+    root = Path(__file__).resolve().parent.parent
+    pm = ProbabilityModel(root / "artifacts" / "prob_model_weights.json")
+    assert pm.model_version == "bayes-multifeed-t5-v4-bnb"
+    assert pm.mode == "bayes_t5_v4"
+
+    d5_out = _d5_predict_from_features([0.0] * 35)
+    assert d5_out is not None and 0.0 < d5_out[0] < 1.0
+
+    epoch = 1_794_808_800
+    now_ms = epoch * 1000 + 65_000
+    bars = _make_bnb_early_bars(epoch, first_bar_delta=0.45, first_bar_tbr=0.80)
+    strike = bars[-1].open
+    clean = evaluate_early_4m30(
+        bars_1m=bars, now_ms=now_ms, tau_sec=235.0, active_strike=strike,
+        spot_price=bars[-1].close, settlement_venue="BINANCE_SPOT",
+    )
+    future_bar = KlineBar(
+        open_time_ms=epoch * 1000 + 60_000,
+        close_time_ms=epoch * 1000 + 119_999,
+        open=bars[-1].close,
+        high=bars[-1].close + 9.0,
+        low=bars[-1].close - 9.0,
+        close=bars[-1].close - 8.0,
+        volume=9999.0,
+        taker_buy_base_vol=100.0,
+        is_closed=True,
+    )
+    mutated = evaluate_early_4m30(
+        bars_1m=bars + [future_bar], now_ms=now_ms, tau_sec=235.0, active_strike=strike,
+        spot_price=bars[-1].close, settlement_venue="BINANCE_SPOT",
+    )
+    assert clean.model_dump(exclude={"eval_latency_ms"}) == mutated.model_dump(exclude={"eval_latency_ms"})
